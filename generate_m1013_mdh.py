@@ -12,7 +12,6 @@ import numpy as np
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 ALGORITHMIC_MDH_PATH = PROJECT_ROOT / "repos" / "AlgorithmicMDH" / "Python"
-DSR_DESCRIPTION_PATH = PROJECT_ROOT / "src" / "doosan-robot2" / "dsr_description2"
 URDF_PATH = (
     PROJECT_ROOT
     / "src"
@@ -60,7 +59,7 @@ def parse_bool(value):
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Generate the Doosan M1013 Modified DH table.")
-    parser.add_argument("--viewer", type=parse_bool, default=False, help="Open PyBullet viewer: true or false")
+    parser.add_argument("--viewer", type=parse_bool, default=False, help="Open simple interactive MDH frame viewer: true or false")
     return parser.parse_args()
 
 
@@ -361,9 +360,6 @@ def print_mdh_table(rows):
 
 def save_mdh_table_image(rows):
     os.environ.setdefault("MPLCONFIGDIR", "/tmp/matplotlib")
-    import matplotlib
-
-    matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
     headers = [
@@ -415,9 +411,6 @@ def save_mdh_table_image(rows):
 
 def save_mdh_frame_image(axis_data, algorithmic_mdh, frame_origins):
     os.environ.setdefault("MPLCONFIGDIR", "/tmp/matplotlib")
-    import matplotlib
-
-    matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     from matplotlib.lines import Line2D
 
@@ -609,67 +602,38 @@ def validate_fk(axis_data, algorithmic_mdh):
     return errors
 
 
-def make_pybullet_urdf_copy():
-    # PyBullet does not reliably resolve ROS package:// mesh paths outside ROS.
-    viewer_urdf_path = Path("/tmp/m1013_pybullet_viewer.urdf")
-    urdf_text = URDF_PATH.read_text()
-    urdf_text = urdf_text.replace("package://dsr_description2", str(DSR_DESCRIPTION_PATH))
-    viewer_urdf_path.write_text(urdf_text)
-    return viewer_urdf_path
+def show_mdh_viewer(axis_data, algorithmic_mdh, frame_origins):
+    """Open an interactive 3D viewer containing only the MDH geometry.
 
+    This intentionally does not load or render URDF meshes.  It reuses the
+    same scene drawing routine as the saved frame images, so the interactive
+    view matches those pictures: skeleton/link lines, joint axes, and x/y/z
+    MDH frame axes.
+    """
+    import matplotlib.pyplot as plt
+    from matplotlib.lines import Line2D
 
-def show_pybullet_viewer(axis_data, algorithmic_mdh, frame_origins):
-    try:
-        import pybullet
-        import time
-    except ImportError:
-        print("\nPyBullet viewer requested, but pybullet is not installed.")
-        print("Install pybullet to use: python3 generate_m1013_mdh.py --viewer true")
-        return
+    fig = plt.figure(figsize=(10.0, 8.0))
+    ax = fig.add_subplot(111, projection="3d")
+    ax.set_title("Doosan M1013 Modified DH Frame Viewer", fontsize=13, pad=14)
 
-    viewer_urdf_path = make_pybullet_urdf_copy()
-    client_id = pybullet.connect(pybullet.GUI)
-    if client_id < 0:
-        print("\nPyBullet viewer requested, but the GUI connection could not be opened.")
-        return
+    draw_mdh_frame_scene(ax, axis_data, algorithmic_mdh, frame_origins, Line2D)
+    ax.view_init(elev=22, azim=-58)
+    fig.tight_layout()
 
-    pybullet.configureDebugVisualizer(pybullet.COV_ENABLE_GUI, 0)
-    pybullet.resetDebugVisualizerCamera(2.2, 65, -20, [0.0, 0.03, 0.8])
-    robot_id = pybullet.loadURDF(str(viewer_urdf_path), useFixedBase=True)
-
-    for joint_index in range(pybullet.getNumJoints(robot_id)):
-        pybullet.resetJointState(robot_id, joint_index, 0.0)
-
-    frame_length = 0.12
-    for index, origin in enumerate(frame_origins):
-        z_axis = normalize(axis_data["z_list"][index])
-        x_axis = normalize(algorithmic_mdh.x_list[index])
-        y_axis = normalize(np.cross(z_axis, x_axis))
-
-        for axis, color in [(x_axis, [1, 0, 0]), (y_axis, [0, 1, 0]), (z_axis, [0, 0, 1])]:
-            pybullet.addUserDebugLine(
-                origin,
-                origin + frame_length * axis,
-                lineColorRGB=color,
-                lineWidth=3,
-                lifeTime=0,
-            )
-        pybullet.addUserDebugText(
-            f"{{{index}}}",
-            origin + np.array([0.025, 0.025, 0.025]),
-            textColorRGB=[0, 0, 0],
-            textSize=1.2,
-            lifeTime=0,
-        )
-
-    print("\nPyBullet viewer is open. Close the window or interrupt the script to exit.")
-    while pybullet.isConnected():
-        pybullet.stepSimulation()
-        time.sleep(1.0 / 60.0)
+    print("\nMDH viewer is open: drag to rotate, scroll to zoom, close the window to exit.")
+    plt.show()
 
 
 def main():
     args = parse_args()
+
+    # Use a non-interactive backend only when no viewer is requested.
+    # With --viewer true, Matplotlib keeps its normal GUI backend so plt.show()
+    # opens the same geometry used for the saved frame images.
+    if not args.viewer:
+        os.environ.setdefault("MPLBACKEND", "Agg")
+
     robot = load_robot()
     base_link, terminal_link, chain = get_serial_chain(robot)
     axis_data = get_joint_axes_in_base_frame(chain)
@@ -694,7 +658,7 @@ def main():
     print(f"Saved YZ frame image: {FRAMES_YZ_IMAGE_PATH}")
 
     if args.viewer:
-        show_pybullet_viewer(axis_data, algorithmic_mdh, frame_origins)
+        show_mdh_viewer(axis_data, algorithmic_mdh, frame_origins)
 
 
 if __name__ == "__main__":
