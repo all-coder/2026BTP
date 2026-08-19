@@ -44,4 +44,14 @@ ros2 launch dsr_bringup2 dsr_bringup2_rviz.launch.py \
   gui:=true
   
   
+# To install CycloneDDS and replace FastDDS; then do the following
+sudo apt install ros-jazzy-rmw-cyclonedds-cpp
+
+source /opt/ros/jazzy/setup.bash
+export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+ros2 daemon stop
+
+## this command helps to check whether the CycloneDDS (ROS Stack Middleware works as intended)
+ros2 run demo_nodes_cpp talker
+  
 
