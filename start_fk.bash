@@ -19,4 +19,5 @@ export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
 ros2 launch dsr_bringup2 dsr_bringup2_moveit.launch.py \
   mode:=virtual \
   model:=m1013 \
-  host:=127.0.0.1
+  host:=127.0.0.1 \
+  gui:=false
