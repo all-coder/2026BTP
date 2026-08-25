@@ -47,7 +47,6 @@ from LineGeometry import LineGeometry  # noqa: E402
 def load_robot():
     return ET.parse(URDF_PATH).getroot()
 
-
 def parse_bool(value):
     normalized = value.lower()
     if normalized == "true":
