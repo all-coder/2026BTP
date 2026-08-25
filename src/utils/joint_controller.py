@@ -13,9 +13,9 @@ from sensor_msgs.msg import JointState
 from tf2_ros import Buffer, TransformListener, TransformException
 
 
-class EndEffectorReader(Node):
+class JointController(Node):
     def __init__(self, base_frame, end_effector_frame):
-        super().__init__('get_end_effector')
+        super().__init__('joint_controller')
 
         # publish trajectories to the joint trajectory controller
         self.publisher = self.create_publisher(
@@ -174,7 +174,9 @@ class EndEffectorReader(Node):
             rclpy.spin_once(self, timeout_sec=0.1)
 
         if self.latest_joint_angles is None:
-            raise RuntimeError("Could not read measured joint states from /joint_states")
+            raise RuntimeError(
+                "Could not read measured joint states from /joint_states"
+            )
 
         return list(self.latest_joint_angles)
 
@@ -284,7 +286,7 @@ def main(args=None):
 
     rclpy.init(args=ros_args)
 
-    node = EndEffectorReader(
+    node = JointController(
         parsed_args.base_frame,
         parsed_args.end_effector_frame
     )

@@ -63,3 +63,38 @@ colcon build --symlink-install \
   kuka_arm \
   gazebo_grasp_plugin \
   kr210_claw_moveit
+
+## to run m1013_mdh_parameter_identification.py
+PYTHONPATH=$PWD:$PYTHONPATH python3 m1013/m1013_mdh_parameter_identification.py --samples 5
+
+
+## if controller nodes throws out errors (due to intermittent issues) ; run these commands (at your own expense)
+
+pkill -f ros2_control_node || true
+pkill -f move_group || true
+pkill -f rviz2 || true
+
+docker ps -a --format 'table {{.ID}}\t{{.Names}}\t{{.Status}}'
+
+# Remove any stale Doosan emulator
+docker ps -aq --filter "name=emulator" | xargs -r docker rm -f
+
+# Reset ROS discovery
+ros2 daemon stop
+sleep 2
+
+source /opt/ros/jazzy/setup.bash
+source ~/main/btp/2026BTP/install/setup.bash
+export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+
+bash scripts/start_rviz.bash
+
+## to test if the joint angles are being published 
+source /opt/ros/jazzy/setup.bash
+source ~/main/btp/2026BTP/install/setup.bash
+export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+
+ros2 service call \
+/dsr_controller2/motion/move_joint \
+dsr_msgs2/srv/MoveJoint \
+"{pos: [15.0,-20.0,25.0,10.0,-15.0,20.0], vel: 20.0, acc: 20.0, time: 0.0, radius: 0.0, mode: 0, blend_type: 0, sync_type: 1}"

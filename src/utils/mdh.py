@@ -1,6 +1,6 @@
 import sympy as sp
 
-class ModifiedDHLink:
+class MDHLink:
     # create one modified dh link using alpha, a, theta, and d
     def __init__(self, alpha, a, theta, d):
         self.alpha = alpha
@@ -55,7 +55,7 @@ class ModifiedDHLink:
 
 # symbolic usage
 # alpha, a, theta, d = sp.symbols('alpha a theta d',real=True)
-# link = ModifiedDHLink(
+# link = MDHLink(
 #     alpha=alpha,
 #     a=a,
 #     theta=theta,
