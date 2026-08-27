@@ -166,6 +166,8 @@ def solve_parameters(A_all, b_all):
 # verify the identified mdh parameters using forward kinematics
 def verify_forward_kinematics(samples, solution):
     squared_errors = []
+    squared_orientation_errors = []
+    matrix_comparisons = []
 
     print("\nforward kinematics verification")
     print("-" * 72)
@@ -173,6 +175,7 @@ def verify_forward_kinematics(samples, solution):
     for sample_index, sample in enumerate(samples):
         joints = sample["joints"]
         measured_position = sample["position"]
+        measured_matrix = sample["matrix"]
 
         matrix = np.asarray(
             T_func(*(list(joints) + list(solution))),
@@ -183,7 +186,13 @@ def verify_forward_kinematics(samples, solution):
         error = fk_position - measured_position
         error_norm = np.linalg.norm(error)
 
+        rotation_error = measured_matrix[:3, :3].T @ matrix[:3, :3]
+        cos_angle = (np.trace(rotation_error) - 1.0) / 2.0
+        orientation_error = np.arccos(np.clip(cos_angle, -1.0, 1.0))
+
         squared_errors.extend(error ** 2)
+        squared_orientation_errors.append(orientation_error ** 2)
+        matrix_comparisons.append((matrix, measured_matrix))
 
         print(f"pose {sample_index + 1}")
         print(
@@ -198,12 +207,44 @@ def verify_forward_kinematics(samples, solution):
             "  error xyz    (m): "
             + ", ".join(f"{value:.9f}" for value in error)
         )
-        print(f"  position error : {error_norm:.9f} m")
+        print(f"  position error   : {error_norm:.9f} m")
+        print(
+            f"  orientation error: {orientation_error:.9f} rad "
+            f"({np.degrees(orientation_error):.6f} deg)"
+        )
 
     verification_rmse = np.sqrt(np.mean(squared_errors))
+    orientation_rmse = np.sqrt(np.mean(squared_orientation_errors))
 
     print("-" * 72)
-    print(f"verification rmse: {verification_rmse:.12g} m")
+    print(f"position verification rmse   : {verification_rmse:.12g} m")
+    print(
+        f"orientation verification rmse: {orientation_rmse:.12g} rad "
+        f"({np.degrees(orientation_rmse):.9f} deg)"
+    )
+
+    print("\ntransformation matrix comparison")
+    print("-" * 144)
+
+    for sample_index, (calculated_matrix, actual_matrix) in enumerate(
+        matrix_comparisons
+    ):
+        print(f"pose {sample_index + 1}")
+        print(
+            "  calculated transformation matrix              "
+            "actual transformation matrix (ros)"
+        )
+
+        for calculated_row, actual_row in zip(calculated_matrix, actual_matrix):
+            calculated_text = (
+                "[" + " ".join(f"{value: .9f}" for value in calculated_row) + "]"
+            )
+            actual_text = (
+                "[" + " ".join(f"{value: .9f}" for value in actual_row) + "]"
+            )
+            print(f"  {calculated_text}    {actual_text}")
+
+        print()
 
     return verification_rmse
 
@@ -258,14 +299,14 @@ def main(args=None):
                 raise RuntimeError("expected six measured joint angles")
 
             # read the measured end effector transformation
-            matrix = node.get_end_effector_matrix()
+            matrix = np.asarray(
+                node.get_end_effector_matrix(),
+                dtype=float,
+            ).reshape(4, 4)
             node.print_matrix(matrix)
 
             # extract the measured end effector position
-            measured_position = np.array(
-                [matrix[0][3], matrix[1][3], matrix[2][3]],
-                dtype=float,
-            )
+            measured_position = matrix[:3, 3].copy()
 
             if not np.all(np.isfinite(measured_position)):
                 raise RuntimeError("non-finite end effector position received from tf")
@@ -279,6 +320,7 @@ def main(args=None):
                 {
                     "joints": np.array(joint_angles, dtype=float),
                     "position": measured_position,
+                    "matrix": matrix.copy(),
                 }
             )
 
