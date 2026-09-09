@@ -1,0 +1,91 @@
+Powershell:
+
+# To find the Ubuntu Distros running
+
+wsl -l -v 
+
+wsl --shutdown
+
+---------------------------------------------------
+WSL Terminal:
+
+# Searching for OS (ex: Ubuntu 24.04)
+hostnameclt
+
+lsb_release -a
+
+# Deleting/Unregistering Distro
+wsl --unregister Ubuntu-22.04
+
+---------------------------------------------------
+Ubuntu:
+
+#Checking Kernal verison inside of WSL terminal
+uname -r
+
+# Cloning source code into workspace fro git
+rosedep update
+rosedep install
+--from-paths src #all packages inside src
+--ignore-src #ignores other packages inside workspace
+-r # continue installing even if one package fails (skips errors)
+-y # automantically says yes to installtion prompts
+
+# Re-build the workspace
+colcon build --symlink-install
+colcon build --packages-select dsr_example --symlink-install
+colcon version-check
+
+source /opt/ros/jazzy/setup.bash
+source ~/ros2_ws/install/setup.bash
+pip show colcon-core
+
+# Finding path of setup.bash (or finding path in general this is an example)
+find ~ -maxdepth 5 -name "setup.bash" | grep -v "/opt/ros"
+
+# Installation of Cyclone DDS
+sudo apt update
+sudo apt install -y ros-jazzy-rmw-cyclonedds-cpp
+
+# Abuse echo command
+echo "source /opt/ros/jazzy/setup.bash" >> ~/.bashrc
+echo "source /home/tvelmala/ros2_ws/install/setup.bash" >> ~/.bashrc
+echo "export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp" >> ~/.bashrc
+source ~/.bashrc
+
+# Re-build the workspace
+colcon build --symlink-install
+
+% Shared-Memory (WSL Docker does not have enough space)
+sudo mkdir -p /mnt/shared_memory && sudo mount -t tmpfs tmpfs /mnt/shared_memory
+
+# Docker Engine
+sudo service docker restart
+sudo service docker status 	# Checking if Docker daemon is active or not
+sudo service docker start  	# If stopped, use this to activate it
+
+docker ps			# no docker should be running initally
+docker rm -f dsr01_emulator	# Remove the docker and below is to start it manually
+(Using 2>/dev/null at the end means the entire system will be checked)
+
+docker port dsr01_emulator 	# Where is the port
+docker logs dsr01_emulator	# Check if docker is actually listening
+docker exec -it dsr01_emulator bash -c "netstat -tlnp || ss -tlnp" # Checking if container is bound to 12345
+
+docker run -dit --rm --name dsr01_emulator --privileged --env ROBOT_MODEL=M1013 -p 12345:12345 doosanrobot/dsr_emulator:3.0.1
+# You can use ports 12345 for Robot 1 and 12346 for Robot 2, default port to run a single robot is 12345
+
+
+# Check listening TCP ports
+ss -tulpn | grep 12345
+
+# Using netcat to test if port 12345 is open and reachable
+nc -zv 127.0.0.1 12345
+
+
+# Rviz:
+ros2 launch dsr_bringup2 dsr_bringup2_rviz.launch.py mode:=virtual host:=127.0.0.1 port:=12345 model:=m1013
+
+# Gazebo:
+ros2 launch dsr_bringup2 dsr_bringup2_gazebo.launch.py mode:=virtual host:=127.0.0.1 port:=12345 name:=dsr01 x:=0 y:=0
+
