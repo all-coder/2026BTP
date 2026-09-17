@@ -344,7 +344,7 @@ def generate_launch_description():
         robot_description_action,
         run_emulator_node,
         robot_state_pub_node,
-        control_node,
+        TimerAction(period=8.0, actions=[control_node]),
         joint_state_broadcaster_spawner,
         delay_robot_controller_after_joint_state,
         delay_gripper_after_robot_controller,
