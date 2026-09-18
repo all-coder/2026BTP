@@ -260,7 +260,7 @@ def main(args=None):
         nargs=6,
         type=float,
         metavar=('J1', 'J2', 'J3', 'J4', 'J5', 'J6'),
-        help='six absolute target joint angles in radians'
+        help='six absolute target joint angles in degrees'
     )
 
     parser.add_argument(
@@ -296,7 +296,10 @@ def main(args=None):
         if parsed_args.random:
             joint_angles = node.generate_random_joint_angles()
         else:
-            joint_angles = parsed_args.target
+            joint_angles = [
+                math.radians(angle)
+                for angle in parsed_args.target
+            ]
 
         # validate and publish the selected target
         node.move_robot(joint_angles, parsed_args.duration)

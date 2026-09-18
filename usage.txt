@@ -1,9 +1,18 @@
-## to run m1013_mdh_parameter_identification.py
+# Important Script Usage Examples
+
+## to run m1013_mdh_parameter_identification 
 PYTHONPATH=$PWD:$PYTHONPATH python3 m1013/m1013_mdh_parameter_identification.py --samples 5
 
+## for real robot FK
+python3 utils/joint_controller.py --target 0 45 30 -90 10 0 --duration 5
 
 ## to verify IK solvers
 PYTHONPATH=$PWD:$PYTHONPATH python3 m1013/m1013_inverse_kinematics.py \
     --verify \
     --solver jacobian_ik \
+    --duration 5
+
+PYTHONPATH=$PWD:$PYTHONPATH python3 m1013/m1013_inverse_kinematics.py \
+    --verify \
+    --solver pieper_ik \
     --duration 5
