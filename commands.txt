@@ -98,3 +98,11 @@ ros2 service call \
 /dsr_controller2/motion/move_joint \
 dsr_msgs2/srv/MoveJoint \
 "{pos: [15.0,-20.0,25.0,10.0,-15.0,20.0], vel: 20.0, acc: 20.0, time: 0.0, radius: 0.0, mode: 0, blend_type: 0, sync_type: 1}"
+
+## INVERSE KINEMATICS
+
+PYTHONPATH=$PWD:$PYTHONPATH python3 m1013/m1013_inverse_kinematics.py \
+    --solver jacobian_ik \
+    --position 0.5 0.2 0.6 \
+    --duration 5
+

@@ -1,0 +1,9 @@
+## to run m1013_mdh_parameter_identification.py
+PYTHONPATH=$PWD:$PYTHONPATH python3 m1013/m1013_mdh_parameter_identification.py --samples 5
+
+
+## to verify IK solvers
+PYTHONPATH=$PWD:$PYTHONPATH python3 m1013/m1013_inverse_kinematics.py \
+    --verify \
+    --solver jacobian_ik \
+    --duration 5
