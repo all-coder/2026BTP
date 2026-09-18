@@ -13,7 +13,7 @@ from m1013.m1013_mdh import (
     d1, d2, a3, d4, d6,
 )
 
-# identified MDH constants in metres
+# identified mdh constants in metres
 MDH_VALUES = {
     d1: 0.152652083304,
     d2: 0.0348267766744,
@@ -25,7 +25,7 @@ MDH_VALUES = {
 JOINTS = [theta1, theta2, theta3, theta4, theta5, theta6]
 
 
-# load any IK solver that exposes solve(...)
+# load any ik solver that exposes solve(...)
 def load_solver(name):
     module = importlib.import_module(f"inverse_kinematics.{name}")
 
@@ -88,13 +88,34 @@ def print_joints(name, q):
     print(f"{name} (deg):", [round(math.degrees(float(v)), 3) for v in q])
 
 
-# verify FK -> position-only IK using a randomly commanded robot pose
-def verify_ik(node, solve, duration):
+# call the selected solver without changing the jacobian solver interface
+def solve_target(name, solve, target, initial_q):
+    if name == "pieper_ik":
+        return solve(
+            target,
+            initial_q,
+            MDH_VALUES[d1],
+            MDH_VALUES[d2],
+            MDH_VALUES[a3],
+            MDH_VALUES[d4],
+            MDH_VALUES[d6],
+        )
+
+    return solve(
+        task,
+        np.asarray(target, dtype=float)[:3],
+        initial_q,
+        task_difference,
+    )
+
+
+# verify fk -> ik using a randomly commanded robot pose
+def verify_ik(node, solve, solver_name, duration):
     print("\n" + "=" * 72)
-    print("POSITION-ONLY IK VERIFICATION MODE")
+    print("IK VERIFICATION MODE")
     print("=" * 72)
 
-    # save the starting robot joints for the IK initial guess
+    # save the starting robot joints for the ik reference
     start_q = node.get_joint_angles(timeout=2.0)
     print_joints("starting joints", start_q)
 
@@ -111,7 +132,7 @@ def verify_ik(node, solve, duration):
     print("\n[2] measured joints after motion")
     print_joints("actual joints", actual_q)
 
-    # calculate the target position from the measured joints using FK
+    # calculate the target pose from the measured joints using fk
     actual_T = forward_kinematics(actual_q)
     actual_position = task(actual_q)
     actual_rpy = rotation_to_rpy(actual_T[:3, :3])
@@ -119,20 +140,20 @@ def verify_ik(node, solve, duration):
     print("\n[3] forward kinematics target")
     print("position (m):", [round(float(v), 6) for v in actual_position])
     print("rpy (deg):", [round(float(v), 3) for v in np.degrees(actual_rpy)])
-    print("note: orientation is logged only; Jacobian IK solves position only")
     print("transformation matrix:")
     for row in actual_T:
         print("  " + " ".join(f"{value: .6f}" for value in row))
 
-    # solve only the FK-generated xyz position
-    print("\n[4] solving position-only inverse kinematics")
+    # solve the fk-generated target with the selected solver
+    print("\n[4] solving inverse kinematics")
     print_joints("IK initial guess", start_q)
 
-    calculated_q, iterations, converged = solve(
-        task,
-        actual_position,
+    target = actual_T if solver_name == "pieper_ik" else actual_position
+    calculated_q, iterations, converged = solve_target(
+        solver_name,
+        solve,
+        target,
         start_q,
-        task_difference,
     )
 
     calculated_q = nearest_equivalent(calculated_q, actual_q)
@@ -141,7 +162,7 @@ def verify_ik(node, solve, duration):
     print("iterations:", iterations)
     print_joints("calculated joints", calculated_q)
 
-    # calculate FK again from the IK result
+    # calculate fk again from the ik result
     calculated_T = forward_kinematics(calculated_q)
     calculated_position = task(calculated_q)
     calculated_rpy = rotation_to_rpy(calculated_T[:3, :3])
@@ -171,7 +192,9 @@ def verify_ik(node, solve, duration):
           [round(float(v), 3) for v in np.degrees(calculated_rpy)])
     print("orientation error (deg):",
           f"{math.degrees(rotation_error):.6f}")
-    print("note: orientation difference is expected because orientation is not constrained")
+
+    if solver_name != "pieper_ik":
+        print("note: orientation difference is expected because orientation is not constrained")
 
     print("\n" + "=" * 72)
     print("VERIFICATION RESULT:", "PASS" if converged else "IK DID NOT CONVERGE")
@@ -200,7 +223,7 @@ def main(args=None):
     mode.add_argument(
         "--verify",
         action="store_true",
-        help="verify FK -> position-only IK using one random robot pose",
+        help="verify FK -> IK using one random robot pose",
     )
 
     parser.add_argument("--duration", type=float, default=5.0)
@@ -213,29 +236,35 @@ def main(args=None):
     node = JointController(parsed.base_frame, parsed.end_effector_frame)
 
     try:
-        # load the selected interchangeable IK solver
+        # load the selected interchangeable ik solver
         solve = load_solver(parsed.solver)
 
-        # run the random FK -> IK verification and stop
+        # run the random fk -> ik verification and stop
         if parsed.verify:
-            verify_ik(node, solve, parsed.duration)
+            verify_ik(node, solve, parsed.solver, parsed.duration)
             return
 
-        # use measured joints as the initial IK state
+        # use measured joints as the initial ik state
         current_q = node.get_joint_angles(timeout=2.0)
         target = np.asarray(parsed.position, dtype=float)
 
-        print("\nsolving position-only IK")
+        print("\nsolving inverse kinematics")
         print("solver:", parsed.solver)
         print("position (m):", parsed.position)
         print_joints("initial joints", current_q)
 
-        # solve only for the requested xyz position
-        joint_target, iterations, converged = solve(
-            task,
+        # preserve the current orientation when pieper solves the requested position
+        if parsed.solver == "pieper_ik":
+            target_T = forward_kinematics(current_q)
+            target_T[:3, 3] = target
+            target = target_T
+
+        # solve the requested target with the selected solver
+        joint_target, iterations, converged = solve_target(
+            parsed.solver,
+            solve,
             target,
             current_q,
-            task_difference,
         )
 
         print("converged:", converged)
@@ -248,7 +277,7 @@ def main(args=None):
         joint_target = nearest_equivalent(joint_target, current_q)
         print_joints("IK solution", joint_target)
 
-        # move only after IK has successfully converged
+        # move only after ik has successfully converged
         print("\nmoving robot to IK solution")
         node.move_robot(joint_target, parsed.duration)
         node.wait_for_motion(parsed.duration + 0.5)
