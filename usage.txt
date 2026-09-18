@@ -1,4 +1,4 @@
-# Important Script Usage Examples
+# Script Usage Examples 
 
 ## to run m1013_mdh_parameter_identification 
 PYTHONPATH=$PWD:$PYTHONPATH python3 m1013/m1013_mdh_parameter_identification.py --samples 5
@@ -16,3 +16,15 @@ PYTHONPATH=$PWD:$PYTHONPATH python3 m1013/m1013_inverse_kinematics.py \
     --verify \
     --solver pieper_ik \
     --duration 5
+
+## ik solver with specific position and pose
+PYTHONPATH=$PWD:$PYTHONPATH python3 m1013/m1013_inverse_kinematics.py \
+  --position 0.067291 -0.014102 1.293288 \
+  --pose -51.382 -35.719 -112.566 \
+  --solver pieper_ik
+
+PYTHONPATH=$PWD:$PYTHONPATH  python3 m1013/m1013_inverse_kinematics.py \
+  --position 0.067291 -0.014102 1.293288 \
+  --solver pieper_ik
+
+python3 utils/joint_controller.py --target 84.09 -23.6 47.444 83.951 -59.066 75.17 --duration 5

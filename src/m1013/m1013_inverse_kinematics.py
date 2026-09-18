@@ -57,6 +57,37 @@ def rotation_to_rpy(R):
     return np.array([roll, pitch, yaw])
 
 
+# convert roll-pitch-yaw in degrees to a rotation matrix
+# convention: R = Rz(yaw) @ Ry(pitch) @ Rx(roll)
+def rpy_to_rotation(rpy_deg):
+    roll, pitch, yaw = np.radians(np.asarray(rpy_deg, dtype=float))
+
+    cr = math.cos(roll)
+    sr = math.sin(roll)
+    cp = math.cos(pitch)
+    sp = math.sin(pitch)
+    cy = math.cos(yaw)
+    sy = math.sin(yaw)
+
+    return np.array([
+        [
+            cy * cp,
+            cy * sp * sr - sy * cr,
+            cy * sp * cr + sy * sr,
+        ],
+        [
+            sy * cp,
+            sy * sp * sr + cy * cr,
+            sy * sp * cr - cy * sr,
+        ],
+        [
+            -sp,
+            cp * sr,
+            cp * cr,
+        ],
+    ])
+
+
 # return end-effector position [x, y, z]
 def task(q):
     return forward_kinematics(q)[:3, 3]
@@ -169,13 +200,17 @@ def verify_ik(node, solve, solver_name, duration):
 
     joint_error = np.asarray(calculated_q) - np.asarray(actual_q)
     position_error = calculated_position - actual_position
-    rotation_error = orientation_error(actual_T[:3, :3], calculated_T[:3, :3])
+    rotation_error = orientation_error(
+        actual_T[:3, :3],
+        calculated_T[:3, :3],
+    )
 
     print("\n[5] actual vs calculated comparison")
     print_joints("actual joints", actual_q)
     print_joints("calculated joints", calculated_q)
     print("joint error (rad):", [round(float(v), 6) for v in joint_error])
-    print("joint error (deg):", [round(float(v), 3) for v in np.degrees(joint_error)])
+    print("joint error (deg):",
+          [round(float(v), 3) for v in np.degrees(joint_error)])
 
     print("\nactual position (m):",
           [round(float(v), 6) for v in actual_position])
@@ -197,7 +232,8 @@ def verify_ik(node, solve, solver_name, duration):
         print("note: orientation difference is expected because orientation is not constrained")
 
     print("\n" + "=" * 72)
-    print("VERIFICATION RESULT:", "PASS" if converged else "IK DID NOT CONVERGE")
+    print("VERIFICATION RESULT:",
+          "PASS" if converged else "IK DID NOT CONVERGE")
     print("=" * 72)
 
 
@@ -226,6 +262,14 @@ def main(args=None):
         help="verify FK -> IK using one random robot pose",
     )
 
+    parser.add_argument(
+        "--pose",
+        nargs=3,
+        type=float,
+        metavar=("ROLL", "PITCH", "YAW"),
+        help="optional desired end-effector RPY orientation in degrees",
+    )
+
     parser.add_argument("--duration", type=float, default=5.0)
     parser.add_argument("--base-frame", default="base_link")
     parser.add_argument("--end-effector-frame", default="link_6")
@@ -251,13 +295,31 @@ def main(args=None):
         print("\nsolving inverse kinematics")
         print("solver:", parsed.solver)
         print("position (m):", parsed.position)
+
+        if parsed.pose is not None:
+            print("rpy (deg):", parsed.pose)
+
         print_joints("initial joints", current_q)
 
-        # preserve the current orientation when pieper solves the requested position
+        # pieper solves the full 4x4 pose
         if parsed.solver == "pieper_ik":
             target_T = forward_kinematics(current_q)
+
+            # requested position
             target_T[:3, 3] = target
+
+            # requested orientation, if supplied;
+            # otherwise preserve the current orientation
+            if parsed.pose is not None:
+                target_T[:3, :3] = rpy_to_rotation(parsed.pose)
+
             target = target_T
+
+        elif parsed.pose is not None:
+            print(
+                "warning: --pose is ignored because "
+                f"{parsed.solver} constrains position only"
+            )
 
         # solve the requested target with the selected solver
         joint_target, iterations, converged = solve_target(
