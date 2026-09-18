@@ -25,7 +25,7 @@ MDH_VALUES = {
 JOINTS = [theta1, theta2, theta3, theta4, theta5, theta6]
 
 
-# load any ik solver that exposes solve(...)
+# load ik solvers
 def load_solver(name):
     module = importlib.import_module(f"inverse_kinematics.{name}")
 
