@@ -5,6 +5,7 @@ PYTHONPATH=$PWD:$PYTHONPATH python3 m1013/m1013_mdh_parameter_identification.py 
 
 ## for real robot FK
 python3 utils/joint_controller.py --target 0 45 30 -90 10 0 --duration 5
+python3 utils/joint_controller.py --target 20 0 0 0 0 0 --duration 10
 
 ## to verify IK solvers
 PYTHONPATH=$PWD:$PYTHONPATH python3 m1013/m1013_inverse_kinematics.py \
@@ -19,8 +20,8 @@ PYTHONPATH=$PWD:$PYTHONPATH python3 m1013/m1013_inverse_kinematics.py \
 
 ## ik solver with specific position and pose
 PYTHONPATH=$PWD:$PYTHONPATH python3 m1013/m1013_inverse_kinematics.py \
-  --position 0.067291 -0.014102 1.293288 \
-  --pose -51.382 -35.719 -112.566 \
+  --position -0.211707 -0.570443 0.97223 \
+  --pose -53.181 15.352 69.635 \
   --solver pieper_ik
 
 PYTHONPATH=$PWD:$PYTHONPATH  python3 m1013/m1013_inverse_kinematics.py \

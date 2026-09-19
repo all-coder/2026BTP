@@ -33,17 +33,14 @@ class JointController(Node):
             'joint_5',
             'joint_6'
         ]
-
-        # joint limits (dummy values ; need to be replaced with actual doosan joint limits)
         self.joint_limits = [
-            (-math.pi / 2, math.pi / 2),  # joint_1
-            (-math.pi / 2, math.pi / 2),  # joint_2
-            (-math.pi / 2, math.pi / 2),  # joint_3
-            (-math.pi / 2, math.pi / 2),  # joint_4
-            (-math.pi / 2, math.pi / 2),  # joint_5
-            (-math.pi / 2, math.pi / 2)   # joint_6
+            (-6.2832,  6.2832),  # joint_1
+            (-6.2832,  6.2832),  # joint_2
+            (-2.7925,  2.7925),  # joint_3
+            (-6.2832,  6.2832),  # joint_4
+            (-6.2832,  6.2832),  # joint_5
+            (-6.2832,  6.2832),  # joint_6
         ]
-
         # store the latest measured joint positions
         self.latest_joint_angles = None
 
