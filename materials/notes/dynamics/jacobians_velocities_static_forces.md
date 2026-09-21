@@ -156,6 +156,29 @@ Since we already know the MDH table, we can recursively calculate the velocity f
 link 2 motion <= motion inherited from link 1 + motion added by joint 2
 
 
+## Velocity Propagation (from Link to Link)
+
+The idea is simple -> Start at the base and compute each link's velocity from the previous link.
+
+{0} -> {1} -> {2} -> ... -> {N}.
+
+The link i+1's velocity equal the velocity inherited from link i, and plus whatever the motion joint i+1 adds.
+
+For revolute joint,
+
+For angular velocity
+i+1_w_i+1 = i+1_R_i * i_w_i + theta_(i+1)_dot * Z_(i+1)_cap.
+            (inherited rotation)  (joint rotation)
+
+For linear velocity,
+i_v_i+1 = i_v_i + i_w_i x i_P_i+1 (for frame i)
+i+1_v_i+1 = i+1_R_i (i_v_i+1)
+
+
+
+ 
+
+
 
 
 
