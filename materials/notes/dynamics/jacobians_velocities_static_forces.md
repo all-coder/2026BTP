@@ -174,10 +174,68 @@ For linear velocity,
 i_v_i+1 = i_v_i + i_w_i x i_P_i+1 (for frame i)
 i+1_v_i+1 = i+1_R_i (i_v_i+1)
 
+## Jacobians
+
+Jacobian is a multidimensional form of the derivative
+
+V = J(theta) * theta_dot (end-effector cartesian velocity & joint velocity mapping)
 
 
+[v w] = J(theta)[theta_1_dot theta_2_dot theta_3_dot theta_4_dot theta_5_dot theta_6_dot ]
+
+
+
+A_J = [[A_R_B 0],[0 A_R_B]] *  B_J
  
 
+## Singularities
+
+Can we invert the jacobian? The reason is to find out the exact the joint velocities required to command the required end-effector cartesian velocity.
+
+Two types of singularities
+- Workspace-boundary singularity (arm fully stretched out or arm completely folded back on itself)
+- Workspace-interior singularity (two rotational joints suddenly produce essentially the same end-effector action).
+
+The dangerous part about the singularity is that, as the jacobian approaches singularity, the joint speeds becomes quite large.
+
+Positions may be reachable, while certain instantaneous velocity directions are unavailable
+
+
+## Static Forces in Manipulators
+
+We will be discussing about how forces and moments propagate through the robot.
+
+What forces must the joint generate so that the whole manipulator remains in static equilibrium?
+
+For each link, we define two quanitites, force exerted on link i by link i-1.
+and torque (n_i) the moment/torque exerted on the link i by link i-1.
+
+The force entering on side of the lnk must balance the force transmitted through the other side.
+
+i_n_i = i_n_i+1 + i_P_i+1 x i_f_i+1
+
+The upstream joint must resist, whatever moment is already transmitted from the next link, plus the additional moment created because the force acts some distance away.
+
+
+Force propagation goes backward, this is a major pattern to remember, velocity is propagated from base -> hand.
+
+For forces, craig does the opposite, hand->base
+
+So craig rotates the force from frame i+1 into frame i
+
+i_f_i = i_R_i+1 * i+1_f_i+1 (force)
+
+i_n_i = i_R_i+1 * i+1_n_i+1 + i_P_i+1 x i_f_i
+
+
+The important thing to note is that, the transmitted moment vector n_i may have components in several directions, but the actuator only needs to generate torque about the joint axis and in craig's convention, this axis is Z_i.
+
+Thereforce we take the component of n_i along Z_i.
+
+Note :: joint torque = component of transmitted moment along the joint axis.
+The reason is, any forces or moments trying to bend it sideaways are resisted mechanically by the joint structure and bearings.
+
+But the actuator must specifically oppose the moment that tries to rotate the joint about its allowed axis.
 
 
 

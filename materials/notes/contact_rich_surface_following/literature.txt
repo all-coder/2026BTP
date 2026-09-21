@@ -1,0 +1,5 @@
+Suomalainen, Karayiannidis & Kyrki (2022) — “A Survey of Robot Manipulation in Contact // https://www.sciencedirect.com/science/article/pii/S0921889022001312
+Raibert & Craig (1981) — “Hybrid Position/Force Control of Manipulators” // https://cir.nii.ac.jp/crid/1360292620461325056
+Hogan (1985) — “Impedance Control: An Approach to Manipulation, Part I: Theory” // https://cir.nii.ac.jp/crid/1362825894544758272
+De Schutter & Van Brussel (1988) — “Compliant Robot Motion II: A Control Approach Based on External Control Loops // https://journals.sagepub.com/doi/10.1177/027836498800700402
+Solanes et al. (2018) — “Adaptive Robust Control and Admittance Control for Contact-Driven Robotic Surface Conditioning” // https://www.sciencedirect.com/science/article/pii/S0736584518300759 
