@@ -99,7 +99,26 @@ $$
 \ddot{\theta}(t) \rightarrow \text{linear}
 $$
 
+We then apply the boundary conditions, to derive the full trajectory equation.
 
+Note :- We build the a separate cubic polynomial for each joint. Each path point is converted by inverse kinematics into a set of desired joint angles, and then a smooth function is found for each of the n joints.
+
+These joints share the same segment duration, so they reach the goal point at the same time.
+
+Now what if the endpoint velocities aren't zero and suppose we don't want the joint to stop at the end of the segment?
+
+Cubic Polynomials are still sufficients, we still impose the four (updated) constraints and solve for the coefficients for the cubic polynomial.
+
+The general cubic connects any desired start/end positions and velocities. This is quite important for multi-segment trajectories.
+
+
+Suppose the robot muse move from A->B->C, where A is the start, B is via point, and C is the final point.
+
+The easy case is when the robot is allowed to stop at B, then we can simply impose theta_dot_B = 0.
+
+We simply create one cubic polynoimal for A->B and another cubic polynomial for B->C.
+
+But what if we want the robot to pass through B without stopping?
 
 
 
