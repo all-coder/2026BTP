@@ -237,12 +237,25 @@ The reason is, any forces or moments trying to bend it sideaways are resisted me
 
 But the actuator must specifically oppose the moment that tries to rotate the joint about its allowed axis.
 
+## Jacobians in the Force Domain
+
+If a cartesian force acts on the robot hand, what joint torques correspond to it?
+
+tau = J_transpose * F.
 
 
 
+## Cartesians Transformation of Velocities and Static Forces
 
+V = [v w] (6x1)
 
+F = [F N] (6x1)
 
+b_V = b_T_a * a_V (takes the description of a body's velocity in frame A and gives it description with respect to frame B).
+
+This transformation matrix contains both the rotation between frames and position offfset between their origins.
+
+a_F = a_T_b * b_F (this is the force-moment transformation)
 
 
 
