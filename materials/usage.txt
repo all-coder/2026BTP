@@ -29,3 +29,36 @@ PYTHONPATH=$PWD:$PYTHONPATH  python3 m1013/m1013_inverse_kinematics.py \
   --solver pieper_ik
 
 python3 utils/joint_controller.py --target 84.09 -23.6 47.444 83.951 -59.066 75.17 --duration 5
+## custom m1013 trajectory planning
+The files under trajectory_planning generate robot-independent position, velocity, and acceleration samples. m1013/m1013_trajectory.py prepares joint or Cartesian targets and sends the resulting joint samples through utils/m1013_joint_interface.py.
+
+### joint-space lspb
+PYTHONPATH=$PWD/src:$PYTHONPATH python3 src/m1013/m1013_trajectory.py \
+  --planner lspb \
+  --joints 0 45 30 -90 10 0 \
+  --duration 5
+
+### joint-space cubic b-spline
+PYTHONPATH=$PWD/src:$PYTHONPATH python3 src/m1013/m1013_trajectory.py \
+  --planner cubic_bspline \
+  --joints 0 45 30 -90 10 0 \
+  --duration 5
+
+### cartesian endpoint with a joint-space trajectory
+PYTHONPATH=$PWD/src:$PYTHONPATH python3 src/m1013/m1013_trajectory.py \
+  --planner lspb \
+  --position -0.211707 -0.570443 0.97223 \
+  --pose -53.181 15.352 69.635 \
+  --duration 5
+
+### cartesian-path trajectory with ik at each sample
+PYTHONPATH=$PWD/src:$PYTHONPATH python3 src/m1013/m1013_trajectory.py \
+  --planner lspb \
+  --space cartesian \
+  --position -0.211707 -0.570443 0.97223 \
+  --pose -53.181 15.352 69.635 \
+  --duration 5
+
+--planner selects a module named trajectory_planning.<planner> that provides plan(...). Joint CLI angles and roll-pitch-yaw orientation are in degrees, position is in metres, duration and --dt are in seconds, and planner joint arrays use radians internally.
+
+The custom path publishes individual samples through the Doosan servoj_stream interface in m1013_joint_interface.py instead of the old joint_controller.py trajectory-controller path.
