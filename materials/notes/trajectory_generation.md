@@ -120,5 +120,146 @@ We simply create one cubic polynoimal for A->B and another cubic polynomial for 
 
 But what if we want the robot to pass through B without stopping?
 
+so we need to determine the theta_dot_B. Craig specifies three ways to do that
+
+- User specifies the via-point velocity
+- System chooses it heuristically
+- System chooses velocities to make acceleration continous
+
+
+### Heuristic Method
+
+At each via point, look at the slop before and after it, if the slope changes sign, then the joint is changing direction, so craig chooses theta_dot=0 at that via point.
+
+If both the slopes have the same signs, then the robot is continuing in the same direction, then simple heuristic is to choose the average of the two neighbouring slopes via-point velocity.
+
+A more sophisticated choice is to require not only the velocity continuity but also the joint acceleration at the via point.
+
+Craig shows that for many cubic segments, the resulting equations form a tridiagonal linear system, which can be solved efficiently to determine the required via-point velocities.
+
+Conceptually,
+
+Continous Position + Continous Velocity + Continous acceleration.
+
+
+Suppose if we want more control, if we want to specify theta_dot_dot as well, we will have size constraints, which means we require six coefficients, which therefore corresponds to a quintic polynomial.
+
+This is for the case, where position, velocity, acceleration are specified at both ends.
+
+The six constraints 
+    - initial and final : (position, velocity, acceleration)
+Quintics are very common in robotics trajectory planning.
+
+
+For smooth acceleration transitions, quintics are very attractive.
+
+### Linear Trajectories with Parabolic Blends
+
+Using simple linear interpolation would be problematic for different trajectory segments.
+We combine Linear Segment + Parabolic Blends which is called LSPB Trajectory.
+
+Splining the linear and parabolic sections so the complete path is continous in position and velocity.
+
+### LSPB With Mutiple Via Points
+
+Craig connects the points with straight joint-space segments. But at each via point, changing instantly from one segment velocity to another would cause a velocity discontinuity.
+
+So place a parabolic blend around each via point.
+
+linear -> blend -> linear -> blend -> linear. The users can specify the via points and the segment durations.
+
+## Cartesian-Space Schemes
+
+Let the end-effector follow a prescribed cartesian path.
+
+Why do we require cartesian-space planning?
+If we use joint-space interpolation, each joint may move smoothly, but the end-effector path in space is generally some curved shape determined by the robot kinematics.
+
+So even if A-> is a straight line geometrically, joint-space interpolation does not gurantee the end-effector follows that straight line. 
+
+Cartesian-space planning fixes that.
+
+Instead of planning theta_i_t, we initially plan cartesian variables x(t), y(t), z(t).
+
+A cartesian trajectory is built as a function of time, where x(t) represents the end-effector pose.
+
+Craig describes this path in terms of the tool frame {T} relative to the base frame/ station frame {S}.
+
+We use x(t) = [position orientation], and using IK, we convert the desired Cartesian Pose into joint angles.
+
+So pipeline becomes
+    x(t) -> inverse kinematics -> q(t).
+
+### Why Cartesian schemes are computationally heavier
+In joint-space planning, you can typically do inverse kinematics at the path points first.
+Then interpolate directly in joint space.
+
+But in Cartesian planning, the planner generates a new Cartesian pose at every path-update instant.
+So at every update:
+
+$$ x(t_k) $$
+
+must be converted into
+
+$$ q(t_k). $$
+
+That means inverse kinematics may need to be solved repeatedly at the path-update rate.
+Craig explicitly says this makes Cartesian schemes more computationally expensive to execute.
+
+
+The most common cartesian path Craig discusses is straight line motion.
+
+P_A = [x_A y_A z_A]
+P_B = [x_B y_B z_B]
+
+LERP can be written as P(t) = P_A + s(t)(P_B-P_A), where 0<s(t)<1 ;nwhere s(t) ==0 || s(t) ==1.
+
+We still use linear segments with parabolic blends. We reuse the same idea linear interpolation + parabolic blends.
+
+But orientation interpolation is tricky, and rotation matrices cannot be interpolated, but an orientation can be represented as rotation of angle about an unit axis k_cap.
+
+K = theta * k_cap.
+The full cartesian pose can be represented by six numbers that is
+x = [P K].
+
+Once both the orientation and the position are represented as 6 scalar quantities, we can easily apply interpolation machinery to all of them.
+
+We do LSPB on the via points, and this gives us a smooth change in linear and angular velocity.
+
+### Angle-axis representation is not unique.
+
+The same physical orientation can be represented by multiple angle-axis values. Our primary goal is always to minimize, therefore we would like to choose the equivalent angle-axis representation of the next pose that produces the smallest rotation from the current one.
+
+Always choose the shortest reasonable orientation change.
+
+Always impose the same blend time for every Cartesian degree of freedom. So we choose a common blend time, and then compute the required acceleration for each component.
+
+
+## Geometric Problems with Cartesian Paths
+
+Very high joint velocities near a singularity. If a robot approaches a singular configuration, J becomes poorly conditioned or singular, then a modest cartesian velocity can require extremely large joint velocity.
+
+Proposed remedy:- If desired end-effector velocity produces excessive joint rates, then scale it down to preserve the spatial path.
+
+### Start and goal require different IK solution branches.
+
+Is there one continous IK solution that connects the entire path?
+
+And we cannot simply switch IK solutions halfway, because different IK solutions usually correspond to physically different robot postures, and the robot cannot normally jump instantaneously from one to the other.
+
+And this would require discontinous joint motion.
+
+The three problems side by side
+
+| Problem    | What goes wrong?                                                                                              |
+| ---------- | ------------------------------------------------------------------------------------------------------------- |
+| **Type 1** | Some intermediate Cartesian point has **no IK solution**                                                      |
+| **Type 2** | IK exists, but near a singularity the required **joint velocities become too large**                          |
+| **Type 3** | Individual points have IK solutions, but there is **no single continuous IK branch** connecting start to goal |
+
+
+## Path Generation at Run Time
+
+This section elaborates on how the robot software takes the trajectory plan we already computed and turns it into actual desired values at every updated instant.
 
 
