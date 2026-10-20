@@ -3,9 +3,19 @@
 import argparse
 import importlib
 import math
+import signal
 import time
 import numpy as np
 import rclpy
+
+from action_msgs.msg import GoalStatus
+from action_msgs.srv import CancelGoal
+from builtin_interfaces.msg import Duration
+from control_msgs.action import FollowJointTrajectory
+from controller_manager_msgs.srv import SwitchController
+from rclpy.action import ActionClient
+from rclpy.signals import SignalHandlerOptions
+from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
 from inverse_kinematics.pieper_ik import solve as solve_pieper
 from m1013.m1013_mdh import d1, d2, a3, d4, d6
@@ -17,6 +27,27 @@ from m1013.m1013_inverse_kinematics import (
     rpy_to_rotation,
 )
 from utils.m1013_joint_interface import M1013JointInterface
+
+
+DEFAULT_TRAJECTORY_ACTION = "/dsr_moveit_controller/follow_joint_trajectory"
+
+# dsr_moveit_config_m1013/config/joint_limits.yaml (rad, rad/s, rad/s^2).
+# These position bounds differ from M1013JointInterface and the model URDF.
+# Check every applicable bound independently; do not replace any configuration
+# or silently select one source as authoritative. The control xacro additionally
+# declares +/-2*pi positions and +/-3.2 rad/s velocity for all six joints.
+# In particular, joint_2 is +/-6.2832 in the custom interface but +/-1.6581
+# in MoveIt; joint_3 is +/-2.7925 custom/model, +/-2.3562 MoveIt, +/-2*pi control.
+# Wrist velocity is 3.927 in MoveIt/model versus 3.2 in control metadata.
+# These are inspected source values, not a query of the running robot's limits.
+MOVEIT_POSITION_LIMITS = np.array([3.14, 1.6581, 2.3562, 3.14, 2.3562, 3.14])
+MOVEIT_VELOCITY_LIMITS = np.array([2.0944, 2.0944, 3.14, 3.927, 3.927, 3.927])
+MOVEIT_ACCELERATION_LIMITS = np.array([2.0944, 2.0944, 3.14, 3.927, 3.927, 3.927])
+TERMINAL_STATUSES = (
+    GoalStatus.STATUS_SUCCEEDED,
+    GoalStatus.STATUS_CANCELED,
+    GoalStatus.STATUS_ABORTED,
+)
 
 
 # load the selected trajectory planner
@@ -191,6 +222,12 @@ def cartesian_path(plan, current_q, target, duration, dt):
 
 # validate planner output before sending any command
 def validate_trajectory(node, trajectory):
+    if list(node.joint_names) != [f"joint_{index}" for index in range(1, 7)]:
+        raise ValueError("trajectory joint order must be joint_1 through joint_6.")
+
+    if len(node.joint_limits) != 6:
+        raise ValueError("six configured joint position limits are required.")
+
     for name in ("t", "q", "qd", "qdd"):
         if name not in trajectory:
             raise ValueError(f"planner result is missing {name}.")
@@ -200,8 +237,8 @@ def validate_trajectory(node, trajectory):
     qd = np.asarray(trajectory["qd"], dtype=float)
     qdd = np.asarray(trajectory["qdd"], dtype=float)
 
-    if t.ndim != 1 or len(t) < 2 or np.any(np.diff(t) <= 0.0):
-        raise ValueError("planner time samples must be strictly increasing.")
+    if t.ndim != 1 or len(t) < 2:
+        raise ValueError("planner must provide at least two time samples.")
 
     if q.shape != (len(t), 6) or qd.shape != q.shape or qdd.shape != q.shape:
         raise ValueError("planner joint arrays must have shape (samples, 6).")
@@ -209,8 +246,36 @@ def validate_trajectory(node, trajectory):
     if not all(np.all(np.isfinite(values)) for values in (t, q, qd, qdd)):
         raise ValueError("planner output must contain only finite values.")
 
+    if np.any(t < 0.0) or np.any(np.diff(t) <= 0.0):
+        raise ValueError("planner times must be nonnegative and strictly increasing.")
+
     for sample in q:
         node.validate_joint_angles(sample)
+
+    # Enforce both the existing custom bounds above and these separate bounds.
+    # MoveIt velocity bounds also lie within the model URDF's velocity bounds.
+    checks = (
+        (q, MOVEIT_POSITION_LIMITS, "MoveIt position", "rad"),
+        (q, 2.0 * math.pi, "ros2_control position", "rad"),
+        (qd, MOVEIT_VELOCITY_LIMITS, "MoveIt velocity", "rad/s"),
+        (qd, 3.2, "ros2_control velocity", "rad/s"),
+        (qdd, MOVEIT_ACCELERATION_LIMITS, "MoveIt acceleration", "rad/s^2"),
+    )
+    for values, limits, name, units in checks:
+        violations = np.argwhere(np.abs(values) > limits)
+        if len(violations):
+            sample, joint = violations[0]
+            limit = float(np.broadcast_to(limits, (6,))[joint])
+            raise ValueError(
+                f"sample {sample}, joint_{joint + 1}: {name} "
+                f"{values[sample, joint]:.6g} exceeds +/-{limit:.6g} {units}. "
+                "Limits differ across configurations; samples were not changed."
+            )
+
+    # The shared JTC config leaves allow_nonzero_velocity_at_trajectory_end false.
+    # Cartesian finite differences may fail this check; never zero them silently.
+    if np.any(qd[-1] != 0.0):
+        raise ValueError("the trajectory controller requires zero final joint velocity.")
 
     return {
         "t": t,
@@ -220,37 +285,218 @@ def validate_trajectory(node, trajectory):
     }
 
 
-# send each planned sample at its scheduled time
-def execute_trajectory(node, trajectory):
-    t = trajectory["t"]
-    q = trajectory["q"]
-    qd = trajectory["qd"]
-    qdd = trajectory["qdd"]
-    start_time = time.monotonic()
+# serialize every generated sample, preserving signed derivatives and SI units
+def trajectory_message(node, trajectory):
+    trajectory = validate_trajectory(node, trajectory)
+    message = JointTrajectory()
+    message.joint_names = list(node.joint_names)
+    # A zero header stamp requests the JTC's current time as the start time.
+    # Keep it zero through server discovery so the message cannot become stale.
+    previous_nanoseconds = -1
 
-    for index in range(1, len(t)):
-        if not rclpy.ok():
-            raise RuntimeError("ros shutdown interrupted trajectory execution.")
-
-        deadline = start_time + t[index - 1]
-        remaining = deadline - time.monotonic()
-
-        if remaining > 0.0:
-            time.sleep(remaining)
-
-        sample_duration = t[index] - t[index - 1]
-        node.send_joint_positions(
-            q[index],
-            qd[index],
-            qdd[index],
-            sample_duration,
+    for index, sample_time in enumerate(trajectory["t"]):
+        seconds = math.floor(float(sample_time))
+        nanoseconds = round((float(sample_time) - seconds) * 1_000_000_000)
+        seconds, nanoseconds = divmod(
+            seconds * 1_000_000_000 + nanoseconds, 1_000_000_000
         )
-        rclpy.spin_once(node, timeout_sec=0.0)
+        total_nanoseconds = seconds * 1_000_000_000 + nanoseconds
+        if seconds > 2_147_483_647:
+            raise ValueError("trajectory time exceeds the ROS Duration int32 range.")
+        if total_nanoseconds <= previous_nanoseconds:
+            raise ValueError("trajectory times collapse at ROS nanosecond precision.")
 
-    remaining = start_time + t[-1] - time.monotonic()
+        point = JointTrajectoryPoint()
+        point.positions = trajectory["q"][index].tolist()
+        point.velocities = trajectory["qd"][index].tolist()
+        point.accelerations = trajectory["qdd"][index].tolist()
+        point.time_from_start = Duration(sec=seconds, nanosec=nanoseconds)
+        message.points.append(point)
+        previous_nanoseconds = total_nanoseconds
 
-    if remaining > 0.0:
-        time.sleep(remaining)
+    return message
+
+
+# If the action cannot be confirmed terminal, prevent further JTC writes before
+# requesting the vendor stop. Never reactivate automatically after this fallback.
+def stop_unconfirmed_trajectory(node, action_name, wait):
+    switch_client = None
+    try:
+        controller_path = action_name.rsplit("/", 1)[0]
+        namespace, controller_name = controller_path.rsplit("/", 1)
+        if not controller_name:
+            raise RuntimeError("cannot infer the trajectory controller from the action name")
+        switch_client = node.create_client(
+            SwitchController, namespace + "/controller_manager/switch_controller"
+        )
+        if not switch_client.wait_for_service(timeout_sec=1.0):
+            raise RuntimeError("controller-manager switch service is unavailable")
+        request = SwitchController.Request()
+        request.deactivate_controllers = [controller_name]
+        request.strictness = SwitchController.Request.BEST_EFFORT
+        request.timeout = Duration(sec=2)
+        response = wait(switch_client.call_async(request), 3.0, interruptible=False)
+        if not response.ok:
+            raise RuntimeError("trajectory controller deactivation was not confirmed")
+        node.get_logger().error(
+            f"{controller_name} deactivated for stop fallback; "
+            "inspect the robot before manually reactivating it"
+        )
+    except Exception as error:
+        node.get_logger().error(
+            f"{error}; the trajectory controller may still issue commands"
+        )
+    finally:
+        if switch_client is not None:
+            try:
+                node.destroy_client(switch_client)
+            except Exception as error:
+                node.get_logger().error(f"switch-client cleanup failed: {error}")
+
+    try:
+        if not node.stop():
+            raise RuntimeError("Doosan move_stop was not acknowledged")
+        node.get_logger().error(
+            "Doosan stop acknowledged; this does not verify physical standstill"
+        )
+    except Exception as error:
+        node.get_logger().error(f"stop fallback failed: {error}")
+    node.get_logger().error(
+        "action termination was unconfirmed; motion/stop state requires operator verification"
+    )
+
+
+# Submit one complete FJT goal. JTC interpolates q/qd/qdd with quintic segments;
+# this does not guarantee exact reproduction of the original continuous law.
+# dsr_hardware2 filters writes and, in virtual mode, uses amovej with fixed
+# 70-valued speed/acceleration arrays. Real mode uses zero acceleration in
+# servoj_rt. Sending qdd to JTC therefore does not preserve SDK accelerations.
+def execute_trajectory(node, trajectory, action_name=DEFAULT_TRAJECTORY_ACTION):
+    message = trajectory_message(node, trajectory)
+    action_name = node.resolve_topic_name(action_name)
+    client = ActionClient(node, FollowJointTrajectory, action_name)
+    send_future = None
+    goal_handle = None
+    result_future = None
+    submission_started = False
+    completed = False
+    interrupted = False
+
+    # Defer signals across async submission so its Future cannot be lost between
+    # sending and assignment. Keep ROS alive while bounded cancellation spins.
+    def on_interrupt(signum, frame):
+        nonlocal interrupted
+        interrupted = True
+
+    def check_interrupt():
+        if interrupted:
+            raise KeyboardInterrupt
+        if not rclpy.ok():
+            raise RuntimeError("ROS shutdown interrupted trajectory execution")
+
+    def wait(future, timeout, interruptible=True):
+        deadline = time.monotonic() + timeout
+        while True:
+            if interruptible:
+                check_interrupt()
+            if not rclpy.ok():
+                raise RuntimeError("ROS is unavailable during action cleanup")
+            if future.done():
+                result = future.result()
+                if result is None:
+                    raise RuntimeError("ROS request returned no response")
+                return result
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                raise TimeoutError(f"ROS request timed out after {timeout:.1f} s")
+            rclpy.spin_once(node, timeout_sec=min(0.1, remaining))
+
+    def cancel_or_stop():
+        nonlocal goal_handle, result_future
+        try:
+            # An interrupt/timeout can arrive before goal acceptance. Retain the
+            # submission Future and allow a bounded late acceptance, then cancel.
+            if goal_handle is None and send_future is not None:
+                goal_handle = wait(send_future, 3.0, interruptible=False)
+            if goal_handle is not None:
+                if not goal_handle.accepted or goal_handle.status in TERMINAL_STATUSES:
+                    return
+                if result_future is None:
+                    result_future = goal_handle.get_result_async()
+                try:
+                    response = wait(
+                        goal_handle.cancel_goal_async(), 3.0, interruptible=False
+                    )
+                    matches = any(
+                        info.goal_id.uuid == goal_handle.goal_id.uuid
+                        for info in response.goals_canceling
+                    )
+                    if response.return_code != CancelGoal.Response.ERROR_NONE or not matches:
+                        node.get_logger().warning(
+                            "goal cancellation was not accepted; checking terminal result"
+                        )
+                except Exception as error:
+                    node.get_logger().error(f"cancel request failed: {error}")
+                # A cancel acknowledgement alone does not establish termination.
+                result = wait(result_future, 3.0, interruptible=False)
+                if result.status in TERMINAL_STATUSES:
+                    node.get_logger().warning(
+                        f"trajectory terminated during cleanup (status {result.status})"
+                    )
+                    return
+        except Exception as error:
+            node.get_logger().error(f"could not confirm action termination: {error}")
+        if goal_handle is not None and goal_handle.status in TERMINAL_STATUSES:
+            return
+        stop_unconfirmed_trajectory(node, action_name, wait)
+
+    old_handlers = {}
+    try:
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            old_handlers[signum] = signal.signal(signum, on_interrupt)
+        deadline = time.monotonic() + 5.0
+        while True:
+            check_interrupt()
+            if client.server_is_ready():
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                raise TimeoutError(f"trajectory action server unavailable: {action_name}")
+            rclpy.spin_once(node, timeout_sec=min(0.1, remaining))
+
+        goal = FollowJointTrajectory.Goal()
+        goal.trajectory = message
+        check_interrupt()
+        submission_started = True
+        send_future = client.send_goal_async(goal)
+        goal_handle = wait(send_future, 5.0)
+        if not goal_handle.accepted:
+            raise RuntimeError(f"trajectory goal rejected by {action_name}")
+        node.get_logger().info("trajectory goal accepted")
+        result_future = goal_handle.get_result_async()
+        last_time = message.points[-1].time_from_start
+        result = wait(result_future, last_time.sec + last_time.nanosec * 1e-9 + 10.0)
+        if (
+            result.status != GoalStatus.STATUS_SUCCEEDED
+            or result.result.error_code != FollowJointTrajectory.Result.SUCCESSFUL
+        ):
+            raise RuntimeError(
+                f"trajectory failed: status={result.status}, "
+                f"error_code={result.result.error_code}, "
+                f"error_string={result.result.error_string}"
+            )
+        check_interrupt()
+        completed = True
+    finally:
+        try:
+            if submission_started and not completed:
+                cancel_or_stop()
+        finally:
+            try:
+                client.destroy()
+            finally:
+                for signum, handler in old_handlers.items():
+                    signal.signal(signum, handler)
 
 
 def main(args=None):
@@ -294,6 +540,12 @@ def main(args=None):
     parser.add_argument("--duration", type=float, default=5.0)
     parser.add_argument("--dt", type=float, default=0.02)
     parser.add_argument("--controller-name", default="/dsr_controller2")
+    parser.add_argument(
+        "--trajectory-action",
+        default=DEFAULT_TRAJECTORY_ACTION,
+        help="FJT endpoint; default: %(default)s. Stop fallback expects the standard "
+        "/<namespace>/<controller>/follow_joint_trajectory naming layout.",
+    )
 
     parsed, ros_args = parser.parse_known_args(args)
 
@@ -303,11 +555,14 @@ def main(args=None):
     if parsed.space == "cartesian" and parsed.position is None:
         parser.error("--space cartesian requires --position")
 
-    rclpy.init(args=ros_args)
-    node = M1013JointInterface(parsed.controller_name)
-    motion_started = False
+    # Default rclpy signal handling shuts the context down before cancellation.
+    rclpy.init(args=ros_args, signal_handler_options=SignalHandlerOptions.NO)
+    node = None
 
     try:
+        node = M1013JointInterface(parsed.controller_name)
+        # Reuse measured-state acquisition and stop access without a servo sender.
+        node.destroy_publisher(node.command_publisher)
         plan = load_planner(parsed.planner)
 
         # read the current robot joints
@@ -349,26 +604,31 @@ def main(args=None):
         print("samples:", len(trajectory["t"]))
         print("duration (s):", trajectory["t"][-1])
 
-        motion_started = True
-        execute_trajectory(node, trajectory)
+        execute_trajectory(node, trajectory, parsed.trajectory_action)
         print("motion complete")
 
     except KeyboardInterrupt:
-        node.get_logger().error("trajectory interrupted")
-
-        if motion_started:
-            node.stop()
+        if node is not None:
+            node.get_logger().error("trajectory interrupted")
+        return 130
 
     except Exception as error:
-        node.get_logger().error(str(error))
-
-        if motion_started:
-            node.stop()
+        if node is not None:
+            node.get_logger().error(str(error))
+        else:
+            print(error)
+        return 1
 
     finally:
-        node.destroy_node()
-        rclpy.shutdown()
+        try:
+            if node is not None:
+                node.destroy_node()
+        finally:
+            if rclpy.ok():
+                rclpy.shutdown()
+
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -5,7 +5,7 @@ PYTHONPATH=$PWD:$PYTHONPATH python3 m1013/m1013_mdh_parameter_identification.py 
 
 ## for real robot FK
 python3 utils/joint_controller.py --target 48.53 -83.537 88.813 -0.0 -5.276 -48.53 --duration 10
-python3 utils/joint_controller.py --target 0 0 0 0 0 0 --duration 10
+python3 utils/joint_controller.py --target 0 0 0 0 0 0 --duration 5
 
 ## to verify IK solvers
 PYTHONPATH=$PWD:$PYTHONPATH python3 m1013/m1013_inverse_kinematics.py \
@@ -62,3 +62,10 @@ PYTHONPATH=$PWD/src:$PYTHONPATH python3 src/m1013/m1013_trajectory.py \
 --planner selects a module named trajectory_planning.<planner> that provides plan(...). Joint CLI angles and roll-pitch-yaw orientation are in degrees, position is in metres, duration and --dt are in seconds, and planner joint arrays use radians internally.
 
 The custom path publishes individual samples through the Doosan servoj_stream interface in m1013_joint_interface.py instead of the old joint_controller.py trajectory-controller path.
+
+PYTHONPATH=$PWD/src:$PYTHONPATH python3 m1013/m1013_trajectory.py \
+  --planner lspb \
+  --space joint \
+  --joints 5 0 0 0 0 0 \
+  --duration 5 \
+  --dt 0.02 \
