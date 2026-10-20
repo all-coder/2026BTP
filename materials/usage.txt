@@ -4,8 +4,8 @@
 PYTHONPATH=$PWD:$PYTHONPATH python3 m1013/m1013_mdh_parameter_identification.py --samples 5
 
 ## for real robot FK
-python3 utils/joint_controller.py --target 0 45 30 -90 10 0 --duration 5
-python3 utils/joint_controller.py --target 20 0 0 0 0 0 --duration 10
+python3 utils/joint_controller.py --target 48.53 -83.537 88.813 -0.0 -5.276 -48.53 --duration 10
+python3 utils/joint_controller.py --target 0 0 0 0 0 0 --duration 10
 
 ## to verify IK solvers
 PYTHONPATH=$PWD:$PYTHONPATH python3 m1013/m1013_inverse_kinematics.py \
