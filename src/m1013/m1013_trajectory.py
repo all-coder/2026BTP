@@ -40,7 +40,16 @@ DEFAULT_TRAJECTORY_ACTION = "/dsr_moveit_controller/follow_joint_trajectory"
 # in MoveIt; joint_3 is +/-2.7925 custom/model, +/-2.3562 MoveIt, +/-2*pi control.
 # Wrist velocity is 3.927 in MoveIt/model versus 3.2 in control metadata.
 # These are inspected source values, not a query of the running robot's limits.
-MOVEIT_POSITION_LIMITS = np.array([3.14, 1.6581, 2.3562, 3.14, 2.3562, 3.14])
+
+# MOVEIT_POSITION_LIMITS = np.array([3.14, 1.6581, 2.3562, 3.14, 2.3562, 3.14])
+MOVEIT_POSITION_LIMITS = np.array([
+    6.2832,  # joint_1
+    6.2832,  # joint_2
+    2.7925,  # joint_3
+    6.2832,  # joint_4
+    6.2832,  # joint_5
+    6.2832,  # joint_6
+])
 MOVEIT_VELOCITY_LIMITS = np.array([2.0944, 2.0944, 3.14, 3.927, 3.927, 3.927])
 MOVEIT_ACCELERATION_LIMITS = np.array([2.0944, 2.0944, 3.14, 3.927, 3.927, 3.927])
 TERMINAL_STATUSES = (

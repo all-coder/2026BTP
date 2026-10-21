@@ -63,7 +63,7 @@ PYTHONPATH=$PWD/src:$PYTHONPATH python3 src/m1013/m1013_trajectory.py \
 
 The custom path publishes individual samples through the Doosan servoj_stream interface in m1013_joint_interface.py instead of the old joint_controller.py trajectory-controller path.
 
-PYTHONPATH=$PWD/src:$PYTHONPATH python3 m1013/m1013_trajectory.py \
+PYTHONPATH=$PWD:$PYTHONPATH python3 m1013/m1013_trajectory.py \
   --planner lspb \
   --space joint \
   --joints 5 0 0 0 0 0 \
