@@ -68,4 +68,11 @@ PYTHONPATH=$PWD:$PYTHONPATH python3 m1013/m1013_trajectory.py \
   --space joint \
   --joints 5 0 0 0 0 0 \
   --duration 5 \
-  --dt 0.02 \
+  --dt 0.02 
+
+### throughput using ros driver
+PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_ros_throughput.py \
+  --duration 30 --verbose false
+
+PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_ros_throughput.py \
+  --duration 30 --verbose true
