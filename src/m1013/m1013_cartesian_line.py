@@ -5,10 +5,17 @@ import importlib
 import importlib.util
 import io
 import sys
+import time
 
 import numpy as np
 import rclpy
+from geometry_msgs.msg import Point
+from rclpy.duration import Duration
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.signals import SignalHandlerOptions
+from rclpy.time import Time
+from tf2_ros import Buffer, TransformException, TransformListener
+from visualization_msgs.msg import Marker
 
 
 # reuse the mdh model without rewriting its generated documentation
@@ -123,6 +130,7 @@ def main(args=None):
         parser.error("cartesian coordinates must be finite")
 
     node = None
+    trace_timer = None
 
     try:
         # load existing kinematics and controller functionality
@@ -132,6 +140,10 @@ def main(args=None):
         rclpy.init(args=ros_args, signal_handler_options=SignalHandlerOptions.NO)
         node = motion.M1013JointInterface()
         node.destroy_publisher(node.command_publisher)
+
+        # receive measured transforms through the existing callback loop
+        tf_buffer = Buffer(node=node)
+        tf_listener = TransformListener(tf_buffer, node, spin_thread=False)
 
         # read current end-effector pose
         current_q = np.asarray(
@@ -206,7 +218,96 @@ def main(args=None):
         print("end (m):", parsed.end)
         print("samples:", len(trajectory["t"]))
         print("straight-line duration (s):", trajectory["t"][-1])
+
+        # configure the red line marker
+        trace_publisher = node.create_publisher(
+            Marker, "/ee_trace",
+            QoSProfile(
+                depth=1,
+                reliability=ReliabilityPolicy.RELIABLE,
+                durability=DurabilityPolicy.TRANSIENT_LOCAL,
+            ),
+        )
+        trace = Marker()
+        trace.header.frame_id = "base_link"
+        trace.ns = "ee_trace"
+        trace.id = 0
+        trace.type = Marker.LINE_STRIP
+        trace.pose.orientation.w = 1.0
+        trace.scale.x = 0.005
+        trace.color.r = 1.0
+        trace.color.g = 0.0
+        trace.color.b = 0.0
+        trace.color.a = 1.0
+        trace.lifetime = Duration().to_msg()
+        last_trace_stamp = None
+        minimum_trace_stamp = 0
+
+        # record fresh measured positions without blocking motion callbacks
+        def record_trace():
+            nonlocal last_trace_stamp
+            try:
+                transform = tf_buffer.lookup_transform(
+                    "base_link", "link_6", Time()
+                )
+                stamp = Time.from_msg(transform.header.stamp).nanoseconds
+                age = node.get_clock().now().nanoseconds - stamp
+                if (
+                    stamp < minimum_trace_stamp
+                    or not 0 <= age <= 500_000_000
+                    or (last_trace_stamp is not None and stamp <= last_trace_stamp)
+                ):
+                    return False
+                position = transform.transform.translation
+                if not np.all(np.isfinite([position.x, position.y, position.z])):
+                    return False
+                point = Point(x=position.x, y=position.y, z=position.z)
+                last_trace_stamp = stamp
+                if not trace.points or trace.points[-1] != point:
+                    trace.points.append(point)
+                    trace.header.stamp = transform.header.stamp
+                    trace_publisher.publish(trace)
+                return True
+            except TransformException:
+                return False
+            except Exception as error:
+                node.get_logger().warning(
+                    f"end-effector trace unavailable: {error}", throttle_duration_sec=5.0
+                )
+                return False
+
+        # allow a short callback window for measured endpoint feedback
+        def capture_trace_position():
+            nonlocal minimum_trace_stamp
+            minimum_trace_stamp = node.get_clock().now().nanoseconds
+            deadline = time.monotonic() + 0.2
+            while rclpy.ok():
+                if record_trace() or time.monotonic() >= deadline:
+                    break
+                rclpy.spin_once(node, timeout_sec=0.02)
+
+        # clear the previous trace after initial positioning has finished
+        trace.action = Marker.DELETE
+        try:
+            trace_publisher.publish(trace)
+        except Exception as error:
+            node.get_logger().warning(f"could not clear end-effector trace: {error}")
+        trace.action = Marker.ADD
+        trace.points = []
+        last_trace_stamp = None
+        capture_trace_position()
+        trace_timer = node.create_timer(0.02, record_trace)
+
         motion.execute_trajectory(node, trajectory)
+
+        # capture the final measured position and retain the completed marker
+        trace_timer.cancel()
+        capture_trace_position()
+        try:
+            trace_publisher.publish(trace)
+            trace_publisher.wait_for_all_acked(Duration(seconds=0.2))
+        except Exception as error:
+            node.get_logger().warning(f"could not finish end-effector trace: {error}")
 
         # confirm the measured endpoint after the controller reports success
         confirm_configuration(
@@ -230,6 +331,8 @@ def main(args=None):
     finally:
         try:
             if node is not None:
+                if trace_timer is not None:
+                    trace_timer.cancel()
                 node.destroy_node()
         finally:
             if rclpy.ok():

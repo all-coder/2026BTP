@@ -4,8 +4,8 @@
 PYTHONPATH=$PWD:$PYTHONPATH python3 m1013/m1013_mdh_parameter_identification.py --samples 5
 
 ## for real robot FK
-python3 utils/joint_controller.py --target 48.53 -83.537 88.813 -0.0 -5.276 -48.53 --duration 10
-python3 utils/joint_controller.py --target 0 0 0 0 0 0 --duration 5
+python3 utils/joint_controller.py --target 48.53 -83.537 88.813 -0.0 -5.276 -48.53 --duration 5
+python3 utils/joint_controller.py --target 0 0 0 0 0 0 --duration 3
 
 ## to verify IK solvers
 PYTHONPATH=$PWD:$PYTHONPATH python3 m1013/m1013_inverse_kinematics.py \
@@ -52,7 +52,7 @@ PYTHONPATH=$PWD/src:$PYTHONPATH python3 src/m1013/m1013_trajectory.py \
   --duration 5
 
 ### cartesian-path trajectory with ik at each sample
-PYTHONPATH=$PWD/src:$PYTHONPATH python3 src/m1013/m1013_trajectory.py \
+PYTHONPATH="$PWD:$PYTHONPATH"python3 src/m1013/m1013_trajectory.py \
   --planner lspb \
   --space cartesian \
   --position -0.211707 -0.570443 0.97223 \
@@ -76,3 +76,26 @@ PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_ros_throughput.py \
 
 PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_ros_throughput.py \
   --duration 30 --verbose true
+
+## for cartesian line trajectory generation with visualization in rviz window
+PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_line.py \
+  --planner lspb \
+  --end 0.40 0.10 0.50 \
+  --duration 10 \
+  --dt 0.02
+
+// to visualize the trajectory with a red "marker", ensure the following options are toggled in the RVIZ GUI window
+
+### Step 1: Open the Displays Panel
+- Locate the Displays panel on the left.
+- Click Add at the bottom.
+
+### Step 2: Add a Marker
+- Select By display type.
+- Choose Marker (NOT MarkerArray).
+- Click OK.
+
+### Step 3: Configure the Topic
+- Expand the newly added Marker display.
+- Find the Topic field.
+- Enter `/ee_trace` and press Enter.
