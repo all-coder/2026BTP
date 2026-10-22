@@ -87,7 +87,7 @@ PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_line.py \
 
 PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_line.py \
   --planner cubic_bspline \
-  --end 0.37 0.11 0.46 \
+  --end 0.50 0.30 0.20 \
   --duration 10 --dt 0.02
 
 // to visualize the trajectory with a red "marker", ensure the following options are toggled in the RVIZ GUI window
@@ -105,3 +105,13 @@ PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_line.py \
 - Expand the newly added Marker display.
 - Find the Topic field.
 - Enter `/ee_trace` and press Enter.
+
+PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_line.py \
+  --planner cubic_bspline \
+  --end 0.42 0.20 0.55 \
+  --duration 10 --dt 0.02
+
+PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_line.py \
+  --planner cubic_bspline \
+  --end 0.42 0.20 0.75 \
+  --duration 10 --dt 0.02
