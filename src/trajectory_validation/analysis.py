@@ -7,9 +7,9 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from trajectory_planning import analysis_sources as sources
-from trajectory_planning.analysis_outputs import plot_results, save_data, save_report, write_csv
-from trajectory_planning.validation import KEYS, REQUIRED, UNITS, analyze, boundary_check, overall
+from trajectory_validation import sources
+from trajectory_validation.outputs import plot_results, print_report
+from trajectory_validation.validation import KEYS, REQUIRED, UNITS, analyze, boundary_check, overall
 
 
 ASSUMPTIONS = (
@@ -38,19 +38,17 @@ REFINEMENT = (
 )
 
 
-# create a unique log before state acquisition or trajectory generation can fail
+# create a unique image directory
 def begin_run(parsed):
     root = sources.ROOT / "temp"
     root.mkdir(exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
     directory = Path(tempfile.mkdtemp(prefix=f"trajectory_analysis_{stamp}_", dir=root))
-    log = (directory / "terminal.log").open("w", buffering=1)
 
     def emit(message):
         print(message, flush=True)
-        log.write(str(message) + "\n")
 
-    run = dict(directory=directory, log=log, emit=emit, statuses=[], phases={}, parsed=parsed,
+    run = dict(directory=directory, emit=emit, statuses=[], phases={}, parsed=parsed,
                metadata=[], context_rows=[], policy={})
     emit(f"output directory: {directory}")
     emit("Analysis is informational: it does not gate or change normal execution. No motion is commanded.")
@@ -159,7 +157,7 @@ def configure_run(run, motion, kinematics, node, measured_q, pose_check):
                     joint_names=run["args"].joint_names, units=run["args"].units, policy=run["policy"],
                     controller_source="https://github.com/ros-controls/ros2_controllers/tree/4.40.1/joint_trajectory_controller/src",
                     assumptions=ASSUMPTIONS, model=MODEL, refinement=REFINEMENT)
-    (run["directory"] / "source_snapshot.json").write_text(json.dumps(snapshot, indent=2))
+    emit("source snapshot: " + json.dumps(snapshot, indent=2))
 
 
 # evaluate the existing continuous reference adapter without generating joint paths
@@ -189,19 +187,13 @@ def positioning_reference(kinematics, planner, measured_q, start_q):
     return intended
 
 
-# report a generation or dependent failure while retaining prior phase diagnostics
+# report unavailable diagnostics
 def record_failure(run, name, error):
-    output = run["directory"] / name
-    output.mkdir(exist_ok=True)
     run["statuses"].append("BLOCKED/UNVERIFIED")
     run["emit"](f"{name}: BLOCKED/UNVERIFIED: {error}")
-    report = output / "validation_report.md"
-    with report.open("a") as stream:
-        stream.write(f"\n\nBLOCKED/UNVERIFIED: {error}\n\nSee ../terminal.log and available diagnostic files. Missing segments are not fabricated. Analysis is informational and does not change normal execution.\n")
-        if name not in run["phases"]:
-            for category in REQUIRED:
-                run["emit"](f"CATEGORY {name}/{category}: BLOCKED/UNVERIFIED; unavailable after {error}")
-                stream.write(f"- {category}: BLOCKED/UNVERIFIED\n")
+    if name not in run["phases"]:
+        for category in REQUIRED:
+            run["emit"](f"CATEGORY {name}/{category}: BLOCKED/UNVERIFIED; unavailable after {error}")
 
 
 # analyze only the arrays supplied by the cartesian entry point
@@ -210,7 +202,6 @@ def analyze_segment(run, name, trajectory, intended, reference_q, description, c
     output.mkdir(exist_ok=True)
     emit = run["emit"]
     emit(f"ANALYSIS {name}: {description}; samples={len(trajectory['t'])}; duration={trajectory['t'][-1]} s; initial calculated q={trajectory['q'][0].tolist()}; output={output}")
-    np.savez(output / "original_arrays.npz", **trajectory)
     args = SimpleNamespace(**vars(run["args"]))
     args.reference_q = np.array(reference_q, copy=True)
     args.cartesian_waypoints = cartesian
@@ -241,14 +232,13 @@ def analyze_segment(run, name, trajectory, intended, reference_q, description, c
     metadata = "\n\n".join([description, *run["metadata"],
         f"Planner {run['parsed'].planner}; duration {trajectory['t'][-1]} s; samples {len(trajectory['t'])}; requested dt {run['parsed'].dt} s. Phase times restart at zero.",
         "Limit sources: " + "; ".join(sorted(set(source for key, low, high, source in run["limits"])))])
-    save_data(output, trajectory, result)
     try:
         images = plot_results(output, trajectory, result, run["limits"], run["policy"])
     except Exception as error:
         images = []
-        record_failure(run, name, f"plots unavailable: {error}; diagnostic CSVs retained")
-        metadata += f"\n\nPlots BLOCKED/UNVERIFIED: {error}; available CSVs are retained."
-    save_report(output, metadata, result, images)
+        record_failure(run, name, f"plots unavailable: {error}; diagnostics remain in the terminal")
+        metadata += f"\n\nPlots BLOCKED/UNVERIFIED: {error}."
+    print_report(metadata, result, images, emit)
     emit(f"{name}: OVERALL {result['overall']}; output={output}")
     return result
 
@@ -274,8 +264,8 @@ def analyze_transition(run):
             jumps.append(dict(joint=joint + 1, derivative=key, time_s=left["time_s"], left=left["left"],
                               right=right["right"], jump=jump, numerical_tolerance=tolerance, status=status))
             run["emit"](" | ".join(f"{key}={value}" for key, value in row.items()))
-    write_csv(run["directory"] / "phase_boundary_checks.csv", checks)
-    write_csv(run["directory"] / "phase_boundary_jumps.csv", jumps)
+    for row in jumps:
+        run["emit"]("PHASE BOUNDARY | " + " | ".join(f"{key}={value}" for key, value in row.items()))
     run["statuses"].append(overall(row["status"] for row in checks))
 
 
@@ -284,18 +274,6 @@ def finish_run(run):
     analyze_transition(run)
     statuses = run["statuses"] + [row["status"] for row in run["context_rows"]]
     status = overall(statuses or ["BLOCKED/UNVERIFIED"])
-    links = [f"- [{path.parent.name} report]({path.relative_to(run['directory'])})"
-             for path in sorted(run["directory"].glob("*/validation_report.md"))]
-    report = [f"# Trajectory analysis: {status}", "",
-              "Analysis is informational: it does not gate or change normal execution. No motion commanded.", "",
-              "Only the initial JointState positions are received measurements. All trajectories, FK errors and singularity metrics are calculated references.",
-              *run["metadata"], "", *links, "",
-              "See terminal.log, source_snapshot.json, per-phase tables and available phase_boundary_checks.csv / phase_boundary_jumps.csv. Missing artifacts and thresholds are recorded; finite sampling is not a continuous proof."]
-    (run["directory"] / "validation_report.md").write_text("\n\n".join(report) + "\n")
+    run["emit"]("Only plot images are saved. Diagnostics, missing thresholds and summaries remain in the terminal; finite sampling is not a continuous proof.")
     run["emit"](f"RUN OVERALL {status}; output directory={run['directory']}")
     return 1 if status == "FAIL" else (2 if status == "BLOCKED/UNVERIFIED" else 0)
-
-
-# close only local output resources without any controller cleanup
-def close_run(run):
-    run["log"].close()

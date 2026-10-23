@@ -226,7 +226,7 @@ def main(args=None):
 
     try:
         if parsed.plan:
-            from trajectory_planning import analysis
+            from trajectory_validation import analysis
 
             analysis_run = analysis.begin_run(parsed)
         # load existing kinematics and controller functionality
@@ -431,8 +431,6 @@ def main(args=None):
 
     finally:
         try:
-            if analysis_run is not None:
-                analysis.close_run(analysis_run)
             if node is not None:
                 if trace_timer is not None:
                     trace_timer.cancel()

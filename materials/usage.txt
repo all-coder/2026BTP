@@ -113,12 +113,16 @@ PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_line.py \
 
 PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_line.py \
   --plan \
-  --planner uintic \
+  --planner quintic \
   --end 0.42 0.20 0.75 \
   --duration 60 --dt 0.02
 
-PYTHONPATH="$PWD:$PYTHONPATH" -m python3 m1013_trajectory_analysis \
-  --planner quintic --initial-units deg --initial-joints 0 -20 60 0 30 0 \
-  --end 0.5 0.1 0.7 --duration 10 --dt 0.02
+From the project root, with the existing ROS environment sourced:
+PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}" python3 -m m1013.m1013_cartesian_line \
+  --plan --planner quintic \
+  --end 0.5 0.1 0.7 --duration 5 --dt 0.02
+
+Validation saves PNG images only in unique temp/trajectory_analysis_* directories.
+Diagnostics and summaries remain in the terminal. See src/trajectory_validation/README.md.
 
 PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_line.py --planner quintic   --end 0.42 0.20 0.75   --duration 40 --dt 0.02
