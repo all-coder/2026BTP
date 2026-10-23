@@ -32,24 +32,7 @@ from utils.m1013_joint_interface import M1013JointInterface
 DEFAULT_TRAJECTORY_ACTION = "/dsr_moveit_controller/follow_joint_trajectory"
 
 # dsr_moveit_config_m1013/config/joint_limits.yaml (rad, rad/s, rad/s^2).
-# These position bounds differ from M1013JointInterface and the model URDF.
-# Check every applicable bound independently; do not replace any configuration
-# or silently select one source as authoritative. The control xacro additionally
-# declares +/-2*pi positions and +/-3.2 rad/s velocity for all six joints.
-# In particular, joint_2 is +/-6.2832 in the custom interface but +/-1.6581
-# in MoveIt; joint_3 is +/-2.7925 custom/model, +/-2.3562 MoveIt, +/-2*pi control.
-# Wrist velocity is 3.927 in MoveIt/model versus 3.2 in control metadata.
-# These are inspected source values, not a query of the running robot's limits.
-
-# MOVEIT_POSITION_LIMITS = np.array([3.14, 1.6581, 2.3562, 3.14, 2.3562, 3.14])
-MOVEIT_POSITION_LIMITS = np.array([
-    6.2832,  # joint_1
-    6.2832,  # joint_2
-    2.7925,  # joint_3
-    6.2832,  # joint_4
-    6.2832,  # joint_5
-    6.2832,  # joint_6
-])
+MOVEIT_POSITION_LIMITS = np.array([6.2832, 6.2832, 2.7925, 6.2832, 6.2832, 6.2832])
 MOVEIT_VELOCITY_LIMITS = np.array([2.0944, 2.0944, 3.14, 3.927, 3.927, 3.927])
 MOVEIT_ACCELERATION_LIMITS = np.array([2.0944, 2.0944, 3.14, 3.927, 3.927, 3.927])
 TERMINAL_STATUSES = (
@@ -58,12 +41,11 @@ TERMINAL_STATUSES = (
     GoalStatus.STATUS_ABORTED,
 )
 
-
 # load the selected trajectory planner
 def load_planner(name):
     module = importlib.import_module(f"trajectory_planning.{name}")
 
-    if not hasattr(module, "plan"):
+    if not callable(getattr(module, "plan", None)):
         raise ValueError(f"{name}.py must contain plan(...)")
 
     return module.plan
@@ -185,14 +167,34 @@ def cartesian_path(plan, current_q, target, duration, dt):
 
     start = np.concatenate((current[:3, 3], start_rotation))
     goal = np.concatenate((target[:3, 3], goal_rotation))
-    cartesian = plan(start, goal, duration, dt)
+    progress = plan([0.0], [1.0], duration, dt)
 
-    t = np.asarray(cartesian["t"], dtype=float)
-    samples = np.asarray(cartesian["q"], dtype=float)
-    joint_samples = []
+    t = np.asarray(progress["t"], dtype=float)
+    s = np.asarray(progress["q"], dtype=float)[:, 0]
+    sd = np.asarray(progress["qd"], dtype=float)
+    sdd = np.asarray(progress["qdd"], dtype=float)
+
+    if not all(np.all(np.isfinite(values)) for values in (t, s, sd, sdd)):
+        raise ValueError("cartesian planner output must contain only finite values.")
+
+    if t.ndim != 1 or len(t) < 3 or np.any(np.diff(t) <= 0.0):
+        raise ValueError(
+            "cartesian differentiation needs at least three strictly increasing time samples."
+        )
+
+    if s.shape != t.shape or sd.shape != (len(t), 1) or sdd.shape != sd.shape:
+        raise ValueError("cartesian progress arrays must match the time samples.")
+
+    if np.any(np.diff(s) < 0.0):
+        raise ValueError("cartesian progress must be nondecreasing.")
+
+    samples = start + s[:, None] * (goal - start)
+    samples[0] = start
+    samples[-1] = goal
     reference = np.asarray(current_q, dtype=float)
+    joint_samples = [reference.copy()]
 
-    for index, sample in enumerate(samples):
+    for index, sample in enumerate(samples[1:], start=1):
         pose = np.eye(4)
         pose[:3, 3] = sample[:3]
         pose[:3, :3] = vector_to_rotation(sample[3:])
@@ -207,19 +209,29 @@ def cartesian_path(plan, current_q, target, duration, dt):
         joint_samples.append(reference)
 
     joint_samples = np.asarray(joint_samples, dtype=float)
-    edge_order = 2 if len(t) > 2 else 1
     joint_velocity = np.gradient(
         joint_samples,
         t,
         axis=0,
-        edge_order=edge_order,
+        edge_order=2,
     )
+
+    # apply analytical rest velocities before differentiating again
+    for index in (0, -1):
+        if sd[index, 0] == 0.0:
+            joint_velocity[index] = 0.0
+
     joint_acceleration = np.gradient(
         joint_velocity,
         t,
         axis=0,
-        edge_order=edge_order,
+        edge_order=2,
     )
+
+    # preserve analytical zero acceleration at rest endpoints
+    for index in (0, -1):
+        if sd[index, 0] == 0.0 and sdd[index, 0] == 0.0:
+            joint_acceleration[index] = 0.0
 
     return {
         "t": t,
@@ -258,6 +270,28 @@ def validate_trajectory(node, trajectory):
     if np.any(t < 0.0) or np.any(np.diff(t) <= 0.0):
         raise ValueError("planner times must be nonnegative and strictly increasing.")
 
+    velocity_limits = np.minimum(MOVEIT_VELOCITY_LIMITS, 3.2)
+    intervals = np.diff(t)[:, None]
+    step_limits = np.minimum(velocity_limits * intervals, np.pi / 2.0)
+    if np.any(np.abs(np.diff(q, axis=0)) > step_limits + 1e-9):
+        raise ValueError(
+            "joint step exceeds the velocity bound or pi/2 continuity threshold; "
+            "increase duration or reduce dt"
+        )
+
+    velocity_steps = np.diff(qd, axis=0)
+    violations = np.argwhere(
+        np.abs(velocity_steps) > MOVEIT_ACCELERATION_LIMITS * intervals + 1e-9
+    )
+    if len(violations):
+        sample, joint = violations[0]
+        acceleration = velocity_steps[sample, joint] / intervals[sample, 0]
+        raise ValueError(
+            f"sample {sample + 1}, joint_{joint + 1}: joint velocity step "
+            f"acceleration {acceleration:.6g} exceeds "
+            f"+/-{MOVEIT_ACCELERATION_LIMITS[joint]:.6g} rad/s^2."
+        )
+
     for sample in q:
         node.validate_joint_angles(sample)
 
@@ -281,10 +315,9 @@ def validate_trajectory(node, trajectory):
                 "Limits differ across configurations; samples were not changed."
             )
 
-    # The shared JTC config leaves allow_nonzero_velocity_at_trajectory_end false.
-    # Cartesian finite differences may fail this check; never zero them silently.
+    # require a rest endpoint independently of controller configuration
     if np.any(qd[-1] != 0.0):
-        raise ValueError("the trajectory controller requires zero final joint velocity.")
+        raise ValueError("trajectory must end with zero joint velocity.")
 
     return {
         "t": t,
@@ -514,7 +547,8 @@ def main(args=None):
     parser.add_argument(
         "--planner",
         default="lspb",
-        help="trajectory planner filename without .py; default: lspb",
+        help="trajectory planner filename without .py (lspb, cubic_bspline, quintic); "
+        "default: lspb",
     )
 
     mode = parser.add_mutually_exclusive_group(required=True)

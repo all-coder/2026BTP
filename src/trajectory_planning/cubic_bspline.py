@@ -1,41 +1,21 @@
 import numpy as np
 
-
-def _vector(values, name):
-    values = np.asarray(values, dtype=float)
-
-    if values.ndim == 0:
-        values = values.reshape(1)
-
-    if values.ndim != 1 or values.size == 0:
-        raise ValueError(f"{name} must be a non-empty vector.")
-
-    if not np.all(np.isfinite(values)):
-        raise ValueError(f"{name} must contain only finite values.")
-
-    return values
-
-
-def _sample_times(duration, dt):
-    t = np.arange(0.0, duration, dt, dtype=float)
-    return np.append(t, duration)
+from trajectory_planning.lspb import _sample_times, _vector
 
 
 def _basis_values(value, knots, degree):
     basis = np.zeros(len(knots) - 1, dtype=float)
-    first = np.zeros_like(basis)
-    second = np.zeros_like(basis)
 
     for index in range(len(basis)):
-        if knots[index] <= value < knots[index + 1]:
+        if knots[index] <= value < knots[index + 1] or (
+            value == knots[-1] and knots[index] < knots[index + 1] == value
+        ):
             basis[index] = 1.0
 
-    # build the cubic basis and its analytic derivatives
+    # use the left limit at the final knot
     for order in range(1, degree + 1):
         count = len(basis) - 1
         next_basis = np.zeros(count, dtype=float)
-        next_first = np.zeros(count, dtype=float)
-        next_second = np.zeros(count, dtype=float)
 
         for index in range(count):
             left_denominator = knots[index + order] - knots[index]
@@ -46,34 +26,16 @@ def _basis_values(value, knots, degree):
             if left_denominator > 0.0:
                 left = (value - knots[index]) / left_denominator
                 next_basis[index] += left * basis[index]
-                next_first[index] += (
-                    basis[index] / left_denominator
-                    + left * first[index]
-                )
-                next_second[index] += (
-                    2.0 * first[index] / left_denominator
-                    + left * second[index]
-                )
 
             if right_denominator > 0.0:
                 right = (
                     knots[index + order + 1] - value
                 ) / right_denominator
                 next_basis[index] += right * basis[index + 1]
-                next_first[index] += (
-                    -basis[index + 1] / right_denominator
-                    + right * first[index + 1]
-                )
-                next_second[index] += (
-                    -2.0 * first[index + 1] / right_denominator
-                    + right * second[index + 1]
-                )
 
         basis = next_basis
-        first = next_first
-        second = next_second
 
-    return basis, first, second
+    return basis
 
 
 def plan(q0, qf, duration, dt, points=None):
@@ -109,8 +71,8 @@ def plan(q0, qf, duration, dt, points=None):
         if not np.all(np.isfinite(intermediate)):
             raise ValueError("control points must contain only finite values.")
 
-    # repeat endpoint controls to start and finish at rest
-    controls = np.vstack((q0, q0, intermediate, qf, qf))
+    # three endpoint controls give zero velocity and acceleration
+    controls = np.vstack((q0, q0, q0, intermediate, qf, qf, qf))
     degree = 3
     interior_count = len(controls) - degree - 1
 
@@ -126,6 +88,14 @@ def plan(q0, qf, duration, dt, points=None):
         np.ones(degree + 1),
     ))
 
+    # derivative control polygons avoid cancellation of repeated endpoint values
+    first_controls = degree * np.diff(controls, axis=0) / (
+        knots[degree + 1:-1] - knots[1:-degree - 1]
+    )[:, None]
+    second_controls = (degree - 1) * np.diff(first_controls, axis=0) / (
+        knots[degree + 1:-2] - knots[2:-degree - 1]
+    )[:, None]
+
     t = _sample_times(duration, dt)
     q = np.empty((t.size, q0.size), dtype=float)
     qd = np.empty_like(q)
@@ -135,18 +105,12 @@ def plan(q0, qf, duration, dt, points=None):
     for sample, sample_time in enumerate(t):
         value = sample_time / duration
 
-        if value == 1.0:
-            value = np.nextafter(1.0, 0.0)
-
-        basis, first, second = _basis_values(value, knots, degree)
+        basis = _basis_values(value, knots, degree)
+        first = _basis_values(value, knots[1:-1], degree - 1)
+        second = _basis_values(value, knots[2:-2], degree - 2)
         q[sample] = basis @ controls
-        qd[sample] = (first @ controls) / duration
-        qdd[sample] = (second @ controls) / (duration * duration)
-
-    q[0] = q0
-    q[-1] = qf
-    qd[0] = 0.0
-    qd[-1] = 0.0
+        qd[sample] = (first @ first_controls) / duration
+        qdd[sample] = (second @ second_controls) / duration / duration
 
     return {
         "t": t,
