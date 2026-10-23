@@ -125,3 +125,8 @@ Validation saves PNG images only in unique temp/trajectory_analysis_* directorie
 Diagnostics and summaries remain in the terminal. See src/trajectory_validation/README.md.
 
 PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_line.py --planner quintic   --end 0.42 0.20 0.75   --duration 40 --dt 0.02
+
+PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_line.py   --planner quintic   --end 0.42 0.40 0.95   --duration 40 --dt 0.02
+
+ PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_ros_throughput.py  --duration 60 --verbose true
+

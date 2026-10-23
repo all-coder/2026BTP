@@ -155,7 +155,7 @@ def analyze_plan(analysis, run, parsed, motion, kinematics, node, current_q, pla
         )
         if not at_start:
             try:
-                positioning = plan(current_q, start_q, 5.0, min(parsed.dt, 0.02))
+                positioning = plan(current_q, start_q, 40.0, min(parsed.dt, 0.02))
                 intended = analysis.positioning_reference(kinematics, parsed.planner, current_q, start_q)
                 analysis.analyze_segment(
                     run, "positioning", positioning, intended, current_q,

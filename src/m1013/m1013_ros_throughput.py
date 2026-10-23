@@ -78,6 +78,32 @@ def joint_values(message):
     return positions, velocities
 
 
+def print_recording(messages, start_number=1):
+    # Support both live printing and printing buffered messages after capture.
+    if start_number == 1:
+        print(f"Joint order: {', '.join(JOINT_NAMES)}", flush=True)
+    for number, (elapsed, wall_ns, message) in enumerate(messages, start=start_number):
+        positions, velocities = joint_values(message)
+        torques = [math.nan] * 6
+        if len(set(message.name)) == len(message.name):
+            indices = {name: index for index, name in enumerate(message.name)}
+            for joint_index, name in enumerate(JOINT_NAMES):
+                index = indices.get(name)
+                if index is not None and index < len(message.effort):
+                    value = message.effort[index]
+                    if math.isfinite(value):
+                        torques[joint_index] = value
+        timestamp = datetime.fromtimestamp(wall_ns / 1e9).astimezone()
+        stamp = message.header.stamp
+        print(
+            f"#{number:04d} | {timestamp.isoformat(timespec='microseconds')} | "
+            f"elapsed {elapsed:.9f} s | ROS {stamp.sec}.{stamp.nanosec:09d} | "
+            f"positions (rad): {positions} | velocities (rad/s): {velocities} | "
+            f"torque from effort (Nm): {torques}",
+            flush=True,
+        )
+
+
 def save_recording(output_folder, messages, duration, topic, reason):
     # keep samples with six finite positions even when velocities are unavailable
     samples = []
@@ -133,13 +159,14 @@ def save_recording(output_folder, messages, duration, topic, reason):
         )
 
     # use consecutive one second windows and normalize the final partial window
-    window_count = math.ceil(duration)
+    window_count = max(1, math.ceil(duration))
     window_counts = [0] * window_count
     for elapsed in reception_times:
         window_counts[min(int(elapsed), window_count - 1)] += 1
     window_durations = [min(1.0, duration - index) for index in range(window_count)]
     window_rates = [
-        count / width for count, width in zip(window_counts, window_durations)
+        count / width if width > 0.0 else 0.0
+        for count, width in zip(window_counts, window_durations)
     ]
     window_centers = [
         index + width / 2.0 for index, width in enumerate(window_durations)
@@ -247,7 +274,8 @@ def main(args=None):
     # parse command line arguments
     parser = argparse.ArgumentParser(description="Read-only M1013 ROS joint feedback recorder")
     parser.add_argument("--duration", type=float, default=30.0)
-    parser.add_argument("--verbose", type=str.lower, choices=("true", "false"), default="false")
+    parser.add_argument("--verbose", type=str.lower, choices=("true", "false"), default="false",
+                        help="true: print every message live; false: print all messages after capture")
     parser.add_argument("--topic", default=DEFAULT_TOPIC, help="topic publishing sensor_msgs/msg/JointState")
     parsed = parser.parse_args(args)
     if not math.isfinite(parsed.duration) or parsed.duration <= 0.0:
@@ -260,13 +288,12 @@ def main(args=None):
     duration = 0.0
     reason = "duration reached"
     errors = []
+    printed_count = 0
     try:
         output_folder.mkdir(parents=True, exist_ok=False)
         rclpy.init(args=[], signal_handler_options=SignalHandlerOptions.NO)
         node = JointDataRecorder(parsed.topic, parsed.duration)
         node.start_ns = time.monotonic_ns()
-        last_verbose_elapsed = 0.0
-        last_verbose_count = 0
         print(f"Recording started: {parsed.topic}", flush=True)
 
         # process feedback with a bounded monotonic deadline even without data
@@ -276,22 +303,11 @@ def main(args=None):
             if remaining <= 0.0:
                 break
             rclpy.spin_once(node, timeout_sec=min(0.1, remaining))
-            elapsed = (time.monotonic_ns() - node.start_ns) / 1e9
 
-            # print at most once per second outside the subscription callback
-            if parsed.verbose == "true" and elapsed - last_verbose_elapsed >= 1.0:
-                count = len(node.messages)
-                frequency = (count - last_verbose_count) / (elapsed - last_verbose_elapsed)
-                positions, velocities = [math.nan] * 6, [math.nan] * 6
-                if node.messages:
-                    positions, velocities = joint_values(node.messages[-1][2])
-                print(
-                    f"Elapsed {elapsed:.2f} s | received {count} | {frequency:.2f} Hz | "
-                    f"latest positions (rad): {positions} | latest velocities (rad/s): {velocities}",
-                    flush=True,
-                )
-                last_verbose_elapsed = elapsed
-                last_verbose_count = count
+            # Print every new sample live, outside the subscription callback.
+            if parsed.verbose == "true" and len(node.messages) > printed_count:
+                print_recording(node.messages[printed_count:], printed_count + 1)
+                printed_count = len(node.messages)
         if not rclpy.ok():
             reason = "ROS context stopped"
     except KeyboardInterrupt:
@@ -318,6 +334,8 @@ def main(args=None):
     # save every available sample after completion or interruption
     valid_count = 0
     if node is not None and node.start_ns is not None:
+        if len(node.messages) > printed_count:
+            print_recording(node.messages[printed_count:], printed_count + 1)
         try:
             samples, times, intervals, centers, rates, summary = save_recording(
                 output_folder, node.messages, duration, parsed.topic, reason
