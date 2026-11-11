@@ -5,7 +5,7 @@ PYTHONPATH=$PWD:$PYTHONPATH python3 m1013/m1013_mdh_parameter_identification.py 
 
 ## for real robot FK
 python3 utils/joint_controller.py --target 48.53 -83.537 88.813 -0.0 -5.276 -48.53 --duration 5
-python3 utils/joint_controller.py --target 0 0 0 0 0 0 --duration 3
+python3 utils/joint_controller.py --target 30 20 0 0 0 0 --duration 30
 
 ## to verify IK solvers
 PYTHONPATH=$PWD:$PYTHONPATH python3 m1013/m1013_inverse_kinematics.py \
@@ -128,5 +128,11 @@ PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_line.py --planner qu
 
 PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_line.py   --planner quintic   --end 0.42 0.40 0.95   --duration 40 --dt 0.02
 
- PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_ros_throughput.py  --duration 60 --verbose true
+PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_ros_throughput.py  --duration 60 --verbose true
 
+PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_circle --execute \
+  --center 0.40 0.20 0.75 --radius 0.02 --plane xy \
+  --start-angle 0 --sweep 360 --direction ccw --planner lspb \
+  --duration 40 --dt 0.02 --positioning-duration 30 \
+  --controller-name /dsr_controller2 \
+  --trajectory-action /dsr_moveit_controller/follow_joint_trajectory

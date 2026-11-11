@@ -158,7 +158,7 @@ def target_pose(current_q, position, pose):
     return target
 
 
-# map a cartesian trajectory to a continuous sequence of ik solutions
+# generate straight-line poses with the existing orientation interpolation
 def cartesian_path(plan, current_q, target, duration, dt):
     current = forward_kinematics(current_q)
     start_rotation = rotation_to_vector(current[:3, :3])
@@ -168,9 +168,23 @@ def cartesian_path(plan, current_q, target, duration, dt):
     start = np.concatenate((current[:3, 3], start_rotation))
     goal = np.concatenate((target[:3, 3], goal_rotation))
     progress = plan([0.0], [1.0], duration, dt)
-
-    t = np.asarray(progress["t"], dtype=float)
     s = np.asarray(progress["q"], dtype=float)[:, 0]
+    samples = start + s[:, None] * (goal - start)
+    samples[0] = start
+    samples[-1] = goal
+    poses = np.repeat(np.eye(4)[None, :, :], len(samples), axis=0)
+
+    for index, sample in enumerate(samples):
+        poses[index, :3, 3] = sample[:3]
+        poses[index, :3, :3] = vector_to_rotation(sample[3:])
+
+    return cartesian_waypoints(progress, current_q, poses)
+
+
+# map timed cartesian poses to continuous ik and time-based joint derivatives
+def cartesian_waypoints(progress, current_q, poses):
+    t = np.asarray(progress["t"], dtype=float)
+    s = np.asarray(progress["q"], dtype=float)
     sd = np.asarray(progress["qd"], dtype=float)
     sdd = np.asarray(progress["qdd"], dtype=float)
 
@@ -182,23 +196,20 @@ def cartesian_path(plan, current_q, target, duration, dt):
             "cartesian differentiation needs at least three strictly increasing time samples."
         )
 
-    if s.shape != t.shape or sd.shape != (len(t), 1) or sdd.shape != sd.shape:
+    if s.shape != (len(t), 1) or sd.shape != s.shape or sdd.shape != sd.shape:
         raise ValueError("cartesian progress arrays must match the time samples.")
 
-    if np.any(np.diff(s) < 0.0):
+    if np.any(np.diff(s[:, 0]) < 0.0):
         raise ValueError("cartesian progress must be nondecreasing.")
 
-    samples = start + s[:, None] * (goal - start)
-    samples[0] = start
-    samples[-1] = goal
+    poses = np.asarray(poses, dtype=float)
+    if poses.shape != (len(t), 4, 4) or not np.all(np.isfinite(poses)):
+        raise ValueError("cartesian poses must be finite arrays of shape (samples, 4, 4).")
+
     reference = np.asarray(current_q, dtype=float)
     joint_samples = [reference.copy()]
 
-    for index, sample in enumerate(samples[1:], start=1):
-        pose = np.eye(4)
-        pose[:3, 3] = sample[:3]
-        pose[:3, :3] = vector_to_rotation(sample[3:])
-
+    for index, pose in enumerate(poses[1:], start=1):
         try:
             reference = solve_pose(pose, reference)
         except RuntimeError as error:
