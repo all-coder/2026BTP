@@ -24,6 +24,7 @@ from m1013.m1013_inverse_kinematics import (
     MDH_VALUES,
     forward_kinematics,
     nearest_equivalent,
+    orientation_error,
     print_joints,
     rpy_to_rotation,
 )
@@ -160,8 +161,48 @@ def target_pose(current_q, position, pose):
     return target
 
 
+# share the cartesian scripts' fk pose checks without importing their cli modules
+def check_pose(q, target, position_tolerance=1e-6, rotation_tolerance=1e-6):
+    actual = forward_kinematics(q)
+    position_error = np.linalg.norm(target[:3, 3] - actual[:3, 3])
+    rotation_error = orientation_error(target[:3, :3], actual[:3, :3])
+    if not (
+        position_error <= position_tolerance
+        and rotation_error <= rotation_tolerance
+    ):
+        raise RuntimeError(
+            f"pose mismatch: position error {position_error:.6g} m, "
+            f"orientation error {rotation_error:.6g} rad"
+        )
+
+
+# retain fresh feedback, one settling window, and the existing endpoint tolerances
+def confirm_configuration(node, reference, target, error_message):
+    for attempt in range(2):
+        node.latest_joint_angles = None
+        measured_q = np.asarray(node.get_joint_angles(timeout=2.0), dtype=float)
+        joint_error = np.max(np.abs(measured_q - reference))
+        node.get_logger().info(
+            f"measured joints (rad): {measured_q.tolist()}; "
+            f"maximum joint error: {joint_error:.6g} rad"
+        )
+        if joint_error <= 5e-3:
+            try:
+                check_pose(measured_q, target, 3e-3, 1e-3)
+            except RuntimeError as error:
+                raise RuntimeError(f"{error_message}: {error}") from error
+            return measured_q
+        if attempt == 1:
+            raise RuntimeError(error_message)
+        node.get_logger().info("waiting 2 seconds for the robot to settle")
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            rclpy.spin_once(node, timeout_sec=0.05)
+
+
 # generate straight-line poses with the existing orientation interpolation
-def cartesian_path(plan, current_q, target, duration, dt, points=15, node=None):
+def cartesian_path(plan, current_q, target, duration, dt, points=15, node=None,
+                   phase="cartesian", lock_branch=True):
     current = forward_kinematics(current_q)
     start_rotation = rotation_to_vector(current[:3, :3])
     goal_rotation = rotation_to_vector(target[:3, :3])
@@ -181,41 +222,62 @@ def cartesian_path(plan, current_q, target, duration, dt, points=15, node=None):
         return pose
 
     poses = np.array([intended(s) for s in np.linspace(0.0, 1.0, points + 2)])
-    return cartesian_waypoints(current_q, poses, duration, dt, node, intended)
+    return cartesian_waypoints(current_q, poses, duration, dt, node, intended,
+                               phase=phase, lock_branch=lock_branch)
 
 
-# solve only compulsory poses while preserving the previous ik assembly mode
-def cartesian_waypoints(current_q, poses, duration, dt, node, intended, closed=False):
-    from m1013.m1013_cartesian_line import check_pose
-
+# solve compulsory poses using each previous joint solution as the ik reference
+def cartesian_waypoints(current_q, poses, duration, dt, node, intended, closed=False,
+                        phase="cartesian", lock_branch=True):
     if node is None:
         raise ValueError("cartesian planning requires a joint interface")
     poses = np.asarray(poses, dtype=float)
     if poses.ndim != 3 or poses.shape[1:] != (4, 4) or len(poses) < 2 or not np.all(np.isfinite(poses)):
         raise ValueError("cartesian poses must be finite arrays of shape (samples, 4, 4).")
-    kinematics = importlib.import_module("m1013.m1013_inverse_kinematics")
     reference = np.asarray(current_q, dtype=float)
-    node.validate_joint_angles(reference)
-    check_pose(kinematics, reference, poses[0])
-    joint_samples = [reference.copy()]
-    for index, pose in enumerate(poses[1:], start=1):
+    joint_samples = []
+    last_index = len(poses) - 1
+    progress_interval = max(1, last_index // 10)
+    logger = node.get_logger()
+    logger.info(
+        f"{phase}: sequential Pieper IK for {len(poses)} Cartesian waypoints; "
+        "indices are zero-based and waypoint 0 uses the starting configuration"
+    )
+    for index, pose in enumerate(poses):
         try:
-            solution = solve_pose(pose, reference, lock_branch=True)
+            solution = reference if index == 0 else solve_pose(
+                pose, reference, lock_branch=lock_branch
+            )
             node.validate_joint_angles(solution)
-            check_pose(kinematics, solution, pose)
-        except RuntimeError as error:
-            raise RuntimeError(f"cartesian waypoint {index}: {error}") from error
+            check_pose(solution, pose)
+        except (RuntimeError, ValueError) as error:
+            raise RuntimeError(
+                f"{phase} waypoint {index}/{last_index}: "
+                f"target position (m) {pose[:3, 3].tolist()}; "
+                f"previous joint reference (rad) {reference.tolist()}; "
+                f"original error: {error}"
+            ) from error
         reference = solution
-        joint_samples.append(reference)
+        joint_samples.append(reference.copy())
+        if index % progress_interval == 0 or index == last_index:
+            logger.info(f"{phase}: IK waypoint {index}/{last_index} accepted")
+    logger.info(f"{phase}: final planned joints (rad): {reference.tolist()}")
     joint_samples = np.asarray(joint_samples, dtype=float)
     if closed:
         if np.max(np.abs(joint_samples[-1] - joint_samples[0])) > 1e-6:
             raise ValueError("full circle does not close on the starting joint configuration")
         joint_samples[-1] = joint_samples[0]
-        check_pose(kinematics, joint_samples[-1], poses[-1])
-    trajectory = interpolate_joints(node, joint_samples, duration, dt, intended, closed)
+        check_pose(joint_samples[-1], poses[-1])
+    try:
+        trajectory = interpolate_joints(node, joint_samples, duration, dt, intended, closed)
+    except (RuntimeError, ValueError) as error:
+        raise RuntimeError(f"{phase} joint interpolation/validation: {error}") from error
     trajectory["waypoint_poses"] = poses
-    trajectory["ik_branch_locked"] = True
+    trajectory["ik_branch_locked"] = lock_branch
+    logger.info(
+        f"{phase}: joint interpolation completed; {len(trajectory['t'])} samples, "
+        f"duration {trajectory['t'][-1]:.6g} s"
+    )
     return trajectory
 
 
