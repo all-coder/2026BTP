@@ -1,0 +1,43 @@
+# arrays and table rows follow joint_1 through joint_6
+joint_names: [joint_1, joint_2, joint_3, joint_4, joint_5, joint_6]
+
+mdh:
+  # identified lengths from m1013/m1013_inverse_kinematics.py, in metres
+  parameters:
+    d1: 0.152652083304
+    d2: 0.0348267766744
+    a3: 0.619944661287
+    d4: 0.558932046951
+    d6: 0.121001746285
+  # craig mdh: rx(alpha) tx(a) rz(theta + offset) tz(d)
+  # rows are [alpha (rad), a (m), offset (rad), d (m)]; pi expressions stay exact
+  table:
+    - [0, 0, 0, d1]
+    - ["-pi/2", 0, "-pi/2", d2]
+    - [0, a3, "pi/2", 0]
+    - ["pi/2", 0, 0, d4]
+    - ["-pi/2", 0, 0, 0]
+    - ["pi/2", 0, 0, d6]
+
+joint_limits:
+  # source: doosan-robot2/dsr_moveit2/dsr_moveit_config_m1013/config/joint_limits.yaml
+  position: # rad
+    lower: [-3.14, -1.6581, -2.3562, -3.14, -2.3562, -3.14]
+    upper: [3.14, 1.6581, 2.3562, 3.14, 2.3562, 3.14]
+  # rad/s and rad/s^2; acceleration values are configured bounds
+  velocity: [2.0944, 2.0944, 3.14, 3.927, 3.927, 3.927]
+  acceleration: [2.0944, 2.0944, 3.14, 3.927, 3.927, 3.927]
+
+ros2_control:
+  # source: doosan-robot2/dsr_description2/ros2_control/m1013.ros2_control.xacro
+  # symmetric caps in rad and rad/s; position retains the float value of 2.0 * pi
+  position: 6.283185307179586
+  velocity: 3.2
+
+frames:
+  base: base_link
+  end_effector: link_6
+
+ros:
+  joint_states_topic: /joint_states
+  controller_name: /dsr_controller2

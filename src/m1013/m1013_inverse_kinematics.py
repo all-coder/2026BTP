@@ -6,6 +6,7 @@ import math
 import numpy as np
 import rclpy
 
+from utils.config import CONFIG
 from utils.joint_controller import JointController
 from m1013.m1013_mdh import (
     T as FK,
@@ -15,11 +16,8 @@ from m1013.m1013_mdh import (
 
 # identified mdh constants in metres
 MDH_VALUES = {
-    d1: 0.152652083304,
-    d2: 0.0348267766744,
-    a3: 0.619944661287,
-    d4: 0.558932046951,
-    d6: 0.121001746285,
+    parameter: CONFIG["mdh"]["parameters"][str(parameter)]
+    for parameter in (d1, d2, a3, d4, d6)
 }
 
 JOINTS = [theta1, theta2, theta3, theta4, theta5, theta6]
@@ -271,8 +269,8 @@ def main(args=None):
     )
 
     parser.add_argument("--duration", type=float, default=5.0)
-    parser.add_argument("--base-frame", default="base_link")
-    parser.add_argument("--end-effector-frame", default="link_6")
+    parser.add_argument("--base-frame", default=CONFIG["frames"]["base"])
+    parser.add_argument("--end-effector-frame", default=CONFIG["frames"]["end_effector"])
 
     parsed, ros_args = parser.parse_known_args(args)
 

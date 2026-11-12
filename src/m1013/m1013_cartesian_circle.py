@@ -2,18 +2,133 @@
 
 import argparse
 import importlib
+import importlib.util
+import io
+import sys
+import time
 
 import numpy as np
 import rclpy
 from rclpy.signals import SignalHandlerOptions
 
-from m1013.m1013_cartesian_line import (
-    check_pose,
-    confirm_configuration,
-    load_motion,
-    validate_motion,
-)
 from trajectory_validation.sources import limit_sources
+from utils.config import CONFIG
+
+
+# load the shared motion utilities without rewriting the mdh documentation
+def load_motion():
+    module_name = "m1013.m1013_mdh"
+
+    if module_name not in sys.modules:
+        spec = importlib.util.find_spec(module_name)
+        model = importlib.util.module_from_spec(spec)
+        model.open = lambda *args, **kwargs: io.StringIO()
+        sys.modules[module_name] = model
+
+        try:
+            spec.loader.exec_module(model)
+        except BaseException:
+            del sys.modules[module_name]
+            raise
+        finally:
+            del model.open
+
+        sys.modules["m1013"].m1013_mdh = model
+
+    return importlib.import_module("m1013.m1013_trajectory")
+
+
+# verify an ik solution or a measured end-effector pose
+def check_pose(
+    kinematics, q, target, position_tolerance=1e-6, rotation_tolerance=1e-6
+):
+    actual = kinematics.forward_kinematics(q)
+    position_error = np.linalg.norm(
+        kinematics.task_difference(target[:3, 3], actual[:3, 3])
+    )
+    rotation_error = kinematics.orientation_error(
+        target[:3, :3], actual[:3, :3]
+    )
+
+    if not (
+        position_error <= position_tolerance
+        and rotation_error <= rotation_tolerance
+    ):
+        raise RuntimeError(
+            f"pose mismatch: position error {position_error:.6g} m, "
+            f"orientation error {rotation_error:.6g} rad"
+        )
+
+
+# read a fresh joint sample and retain the existing settling and pose checks
+def confirm_configuration(kinematics, node, reference, target, error_message):
+    node.latest_joint_angles = None
+    measured_q = np.asarray(node.get_joint_angles(timeout=2.0), dtype=float)
+    joint_error = measured_q - reference
+
+    print("\n========== JOINT ERROR DEBUG ==========")
+    print("TARGET JOINTS (deg):",
+          np.round(np.degrees(reference), 3))
+    print("ACTUAL JOINTS (deg):",
+          np.round(np.degrees(measured_q), 3))
+    print("JOINT ERRORS (deg):",
+          np.round(np.degrees(joint_error), 3))
+    print("MAX ERROR (deg):",
+          np.degrees(np.max(np.abs(joint_error))))
+    print("=======================================\n", flush=True)
+
+    if np.max(np.abs(joint_error)) > 5e-3:
+        print("Waiting 2 seconds for the robot to settle...", flush=True)
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            rclpy.spin_once(node, timeout_sec=0.05)
+
+        node.latest_joint_angles = None
+        measured_q = np.asarray(
+            node.get_joint_angles(timeout=2.0), dtype=float
+        )
+        joint_error = measured_q - reference
+
+        print("\n========== AFTER SETTLING ==========")
+        print("TARGET JOINTS (deg):",
+              np.round(np.degrees(reference), 3))
+        print("ACTUAL JOINTS (deg):",
+              np.round(np.degrees(measured_q), 3))
+        print("JOINT ERRORS (deg):",
+              np.round(np.degrees(joint_error), 3))
+        print("MAX ERROR (deg):",
+              np.degrees(np.max(np.abs(joint_error))))
+        print("====================================\n", flush=True)
+
+        if np.max(np.abs(joint_error)) > 5e-3:
+            raise RuntimeError(error_message)
+
+    check_pose(kinematics, measured_q, target, 3e-3, 1e-3)
+
+
+# solve each waypoint with the shared ik and the previous accepted reference
+def solve_waypoints(motion, kinematics, node, current_q, poses, closed=False):
+    reference = np.asarray(current_q, dtype=float)
+    node.validate_joint_angles(reference)
+    check_pose(kinematics, reference, poses[0])
+    joints = [reference.copy()]
+    for index, pose in enumerate(poses[1:], start=1):
+        try:
+            solution = motion.solve_pose(pose, reference, lock_branch=False)
+            node.validate_joint_angles(solution)
+            check_pose(kinematics, solution, pose)
+        except RuntimeError as error:
+            raise RuntimeError(f"cartesian waypoint {index}: {error}") from error
+        reference = solution
+        joints.append(reference)
+
+    joints = np.asarray(joints, dtype=float)
+    if closed:
+        if np.max(np.abs(joints[-1] - joints[0])) > 1e-6:
+            raise ValueError("full circle does not close on the starting joint configuration")
+        joints[-1] = joints[0]
+        check_pose(kinematics, joints[-1], poses[-1])
+    return joints
 
 
 # construct a right-handed plane basis in the identified mdh base frame
@@ -93,9 +208,11 @@ def circle_poses(progress, center, radius, u, v, start_angle, sweep, rotation):
     return poses
 
 
-# retain existing checks and also enforce the independently sourced model limits
+# retain existing checks and enforce the shared configured limits
 def validate_circle_motion(motion, node, trajectory, reference, limits):
-    trajectory = validate_motion(motion, node, trajectory, reference)
+    trajectory = motion.validate_trajectory(node, trajectory)
+    if np.max(np.abs(trajectory["q"][0] - reference)) > 1e-3:
+        raise RuntimeError("trajectory starts on a different ik branch")
     for key, lower, upper, source in limits:
         values = trajectory[key]
         violations = np.argwhere((values < lower) | (values > upper))
@@ -124,7 +241,7 @@ def main(args=None):
         help="execute positioning and circular motion on the connected robot",
     )
     parser.add_argument(
-        "--center", nargs=3, type=float, required=True,
+        "--center", nargs=3, type=float,
         metavar=("X", "Y", "Z"), help="circle center in metres",
     )
     parser.add_argument("--radius", type=float, required=True, help="positive radius in metres")
@@ -160,11 +277,11 @@ def main(args=None):
     )
     parser.add_argument(
         "--positioning-duration", type=float, default=10.0,
-        help="separate joint-space approach duration in seconds",
+        help="separate cartesian approach duration in seconds",
     )
     parser.add_argument("--points", type=int, default=63, help="intermediate cartesian ik waypoints, excluding endpoints")
     parser.add_argument(
-        "--controller-name", default="/dsr_controller2",
+        "--controller-name", default=CONFIG["ros"]["controller_name"],
         help="Doosan controller used by the existing stop fallback",
     )
     parser.add_argument(
@@ -174,7 +291,7 @@ def main(args=None):
     parsed, ros_args = parser.parse_known_args(args)
 
     # reject invalid geometry and timing before creating the ros interface
-    if not np.all(np.isfinite(parsed.center)):
+    if parsed.center is not None and not np.all(np.isfinite(parsed.center)):
         parser.error("--center must contain finite coordinates")
     if not np.isfinite(parsed.radius) or parsed.radius <= 0.0:
         parser.error("--radius must be positive and finite")
@@ -199,7 +316,7 @@ def main(args=None):
 
     node = None
     try:
-        # reuse the loader that suppresses the mdh model's import-time file write
+        # load the shared model, limits, and measured joint interface
         motion = load_motion()
         kinematics = importlib.import_module("m1013.m1013_inverse_kinematics")
         limits, _ = limit_sources(motion)
@@ -210,12 +327,14 @@ def main(args=None):
             node.validate_joint_angles(node.get_joint_angles(timeout=2.0)), dtype=float
         )
         initial_pose = kinematics.forward_kinematics(current_q)
+        if parsed.center is None:
+            parsed.center = initial_pose[:3, 3].tolist()
         rotation = (
             initial_pose[:3, :3] if parsed.pose is None
             else kinematics.rpy_to_rotation(parsed.pose)
         )
 
-        # plan the entire arc before any positioning command can be issued
+        # generate the circle geometry before planning either motion
         progress = {"q": np.linspace(0.0, 1.0, parsed.points + 2)[:, None]}
         sweep = parsed.sweep if parsed.direction == "ccw" else -parsed.sweep
         poses = circle_poses(
@@ -223,16 +342,44 @@ def main(args=None):
             parsed.start_angle, sweep, rotation,
         )
         start_target = poses[0]
-        start_q = motion.solve_pose(start_target, current_q, lock_branch=False)
-        node.validate_joint_angles(start_q)
-        check_pose(kinematics, start_q, start_target)
         at_start = (
-            np.max(np.abs(start_q - current_q)) <= 1e-6
-            and np.linalg.norm(initial_pose[:3, 3] - start_target[:3, 3]) <= 1e-6
+            np.linalg.norm(initial_pose[:3, 3] - start_target[:3, 3]) <= 1e-6
             and kinematics.orientation_error(initial_pose[:3, :3], rotation) <= 1e-6
         )
-        if at_start:
-            start_q = current_q.copy()
+        start_q = current_q.copy()
+
+        # follow a cartesian line from the measured pose to the circumference
+        positioning = None
+        if not at_start:
+            start_rotation = motion.rotation_to_vector(initial_pose[:3, :3])
+            goal_rotation = motion.nearest_rotation_vector(
+                motion.rotation_to_vector(rotation), start_rotation
+            )
+
+            def positioning_pose(s):
+                pose = np.eye(4)
+                pose[:3, 3] = initial_pose[:3, 3] + s * (
+                    start_target[:3, 3] - initial_pose[:3, 3]
+                )
+                pose[:3, :3] = motion.vector_to_rotation(
+                    start_rotation + s * (goal_rotation - start_rotation)
+                )
+                return pose
+
+            positioning_poses = np.array([
+                positioning_pose(s) for s in progress["q"][:, 0]
+            ])
+            positioning_joints = solve_waypoints(
+                motion, kinematics, node, current_q, positioning_poses
+            )
+            positioning = motion.interpolate_joints(
+                node, positioning_joints, parsed.positioning_duration,
+                min(parsed.dt, 0.02, parsed.positioning_duration / 2.0),
+                intended=positioning_pose,
+            )
+            positioning = validate_circle_motion(motion, node, positioning, current_q, limits)
+            start_q = positioning["q"][-1].copy()
+
         # retain circle geometry as an independent reference between ik waypoints
         def intended(s):
             pose = np.eye(4)
@@ -242,18 +389,15 @@ def main(args=None):
             )[0]
             return pose
 
-        trajectory = motion.cartesian_waypoints(start_q, poses, parsed.duration, parsed.dt,
-                                               node, intended, closed=parsed.sweep == 360.0)
+        # use the positioning endpoint for sequential circle ik and joint closure
+        closed = parsed.sweep == 360.0
+        joints = solve_waypoints(motion, kinematics, node, start_q, poses, closed=closed)
+        trajectory = motion.interpolate_joints(
+            node, joints, parsed.duration, parsed.dt, intended=intended, closed=closed
+        )
+        trajectory["waypoint_poses"] = poses
+        # trajectory["ik_branch_locked"] = True
         trajectory = validate_circle_motion(motion, node, trajectory, start_q, limits)
-
-        # validate the independent joint-space approach before either phase moves
-        positioning = None
-        if not at_start:
-            positioning = motion.interpolate_joints(
-                node, [current_q, start_q], parsed.positioning_duration,
-                min(parsed.dt, 0.02, parsed.positioning_duration / 2.0),
-            )
-            positioning = validate_circle_motion(motion, node, positioning, current_q, limits)
 
         print("planner: degree-five joint interpolation with quintic timing")
         print("compulsory waypoints:", parsed.points + 2)
@@ -266,8 +410,7 @@ def main(args=None):
         print("arc duration (s):", trajectory["t"][-1])
         print("fixed rpy (deg):", np.degrees(kinematics.rotation_to_rpy(rotation)).tolist())
         if positioning is not None:
-            print("joint-space positioning duration (s):", positioning["t"][-1])
-            print("positioning preserves the requested orientation at its endpoint only")
+            print("cartesian positioning duration (s):", positioning["t"][-1])
         if parsed.plan:
             print("planning complete: no motion commanded; start configuration is hypothetical")
             return 0

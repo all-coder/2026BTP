@@ -5,12 +5,21 @@ import math
 import time
 import random
 import argparse
+import sys
+from pathlib import Path
+
 import rclpy
 from rclpy.node import Node
 from rclpy.duration import Duration
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 from sensor_msgs.msg import JointState
 from tf2_ros import Buffer, TransformListener, TransformException
+
+# preserve direct script imports
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from utils.config import CONFIG
 
 
 class JointController(Node):
@@ -25,28 +34,17 @@ class JointController(Node):
         )
 
         # define the robot joint order
-        self.joint_names = [
-            'joint_1',
-            'joint_2',
-            'joint_3',
-            'joint_4',
-            'joint_5',
-            'joint_6'
-        ]
-        self.joint_limits = [
-            (-6.2832,  6.2832),  # joint_1
-            (-6.2832,  6.2832),  # joint_2
-            (-2.7925,  2.7925),  # joint_3
-            (-6.2832,  6.2832),  # joint_4
-            (-6.2832,  6.2832),  # joint_5
-            (-6.2832,  6.2832),  # joint_6
-        ]
+        self.joint_names = list(CONFIG["joint_names"])
+        self.joint_limits = list(zip(
+            CONFIG["joint_limits"]["position"]["lower"],
+            CONFIG["joint_limits"]["position"]["upper"],
+        ))
         # store the latest measured joint positions
         self.latest_joint_angles = None
 
         self.joint_state_subscription = self.create_subscription(
             JointState,
-            '/joint_states',
+            CONFIG["ros"]["joint_states_topic"],
             self.joint_state_callback,
             10
         )
@@ -172,7 +170,7 @@ class JointController(Node):
 
         if self.latest_joint_angles is None:
             raise RuntimeError(
-                "Could not read measured joint states from /joint_states"
+                f"Could not read measured joint states from {CONFIG['ros']['joint_states_topic']}"
             )
 
         return list(self.latest_joint_angles)
@@ -269,13 +267,13 @@ def main(args=None):
 
     parser.add_argument(
         '--base-frame',
-        default='base_link',
+        default=CONFIG["frames"]["base"],
         help='base tf frame'
     )
 
     parser.add_argument(
         '--end-effector-frame',
-        default='link_6',
+        default=CONFIG["frames"]["end_effector"],
         help='end effector tf frame'
     )
 

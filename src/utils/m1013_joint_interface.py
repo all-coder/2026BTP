@@ -7,6 +7,7 @@ from sensor_msgs.msg import JointState
 from dsr_msgs2.msg import ServojStream
 from dsr_msgs2.srv import MoveStop
 
+from utils.config import CONFIG
 from utils.joint_controller import JointController
 
 
@@ -16,30 +17,19 @@ class M1013JointInterface(Node):
     validate_joint_angles = JointController.validate_joint_angles
     get_joint_angles = JointController.get_joint_angles
 
-    def __init__(self, controller_name="/dsr_controller2"):
+    def __init__(self, controller_name=CONFIG["ros"]["controller_name"]):
         super().__init__("m1013_joint_interface")
 
-        self.joint_names = [
-            "joint_1",
-            "joint_2",
-            "joint_3",
-            "joint_4",
-            "joint_5",
-            "joint_6",
-        ]
-        self.joint_limits = [
-            (-6.2832, 6.2832),
-            (-6.2832, 6.2832),
-            (-2.7925, 2.7925),
-            (-6.2832, 6.2832),
-            (-6.2832, 6.2832),
-            (-6.2832, 6.2832),
-        ]
+        self.joint_names = list(CONFIG["joint_names"])
+        self.joint_limits = list(zip(
+            CONFIG["joint_limits"]["position"]["lower"],
+            CONFIG["joint_limits"]["position"]["upper"],
+        ))
         self.latest_joint_angles = None
 
         self.joint_state_subscription = self.create_subscription(
             JointState,
-            "/joint_states",
+            CONFIG["ros"]["joint_states_topic"],
             self.joint_state_callback,
             10,
         )

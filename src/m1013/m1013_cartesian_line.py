@@ -17,6 +17,8 @@ from rclpy.time import Time
 from tf2_ros import Buffer, TransformException, TransformListener
 from visualization_msgs.msg import Marker
 
+from utils.config import CONFIG
+
 
 # reuse the mdh model without rewriting its generated documentation
 def load_motion():
@@ -321,7 +323,7 @@ def main(args=None):
             ),
         )
         trace = Marker()
-        trace.header.frame_id = "base_link"
+        trace.header.frame_id = CONFIG["frames"]["base"]
         trace.ns = "ee_trace"
         trace.id = 0
         trace.type = Marker.LINE_STRIP
@@ -340,7 +342,7 @@ def main(args=None):
             nonlocal last_trace_stamp
             try:
                 transform = tf_buffer.lookup_transform(
-                    "base_link", "link_6", Time()
+                    CONFIG["frames"]["base"], CONFIG["frames"]["end_effector"], Time()
                 )
                 stamp = Time.from_msg(transform.header.stamp).nanoseconds
                 age = node.get_clock().now().nanoseconds - stamp

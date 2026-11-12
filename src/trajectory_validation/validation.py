@@ -2,6 +2,7 @@ import numpy as np
 from numpy.polynomial import polynomial as poly
 
 from trajectory_validation.polynomials import coefficients, derivative, extrema, serialized_times
+from utils.config import CONFIG
 
 
 REQUIRED = (
@@ -279,9 +280,9 @@ def analyze(trajectory, intended, metrics, limits, policy, args, emit):
     add("structure", "six joints and at least three samples", "all waypoints", "all", "",
         str({key: value.shape for key, value in arrays.items()}), "t=(n,), q/qd/qdd=(n,6)", "",
         "PASS" if shapes else "FAIL")
-    joint_names = getattr(args, "joint_names", [f"joint_{i}" for i in range(1, 7)])
+    joint_names = getattr(args, "joint_names", CONFIG["joint_names"])
     units = getattr(args, "units", ("s", "rad", "rad/s", "rad/s^2"))
-    contract_ok = list(joint_names) == [f"joint_{i}" for i in range(1, 7)] and tuple(units) == ("s", "rad", "rad/s", "rad/s^2")
+    contract_ok = list(joint_names) == CONFIG["joint_names"] and tuple(units) == ("s", "rad", "rad/s", "rad/s^2")
     add("structure", "joint order and units", "generation contract", "1..6", "",
         str((joint_names, units)), "joint_1..joint_6; seconds, rad, rad/s, rad/s^2", "",
         "PASS" if contract_ok else "FAIL", source="state interface and shared planner/Pieper contract")

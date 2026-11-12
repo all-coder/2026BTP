@@ -1,4 +1,5 @@
 import sympy as sp
+from utils.config import CONFIG
 from utils.mdh import MDHLink as MDL
 
 # joint angle inputs
@@ -15,13 +16,14 @@ unknowns = [d1, d2, a3, d4, d6]
 parameter_names = [r"d_1", r"d_2", r"a_3", r"d_4", r"d_6"]
 
 # [alpha_i, a_i, dtheta_i, d_i]
+parameters = {str(parameter): parameter for parameter in unknowns}
 dh_table = [
-    [0,          0,  theta1,             d1],
-    [-sp.pi/2,   0,  theta2 - sp.pi/2,  d2],
-    [0,          a3, sp.pi/2 + theta3,   0],
-    [sp.pi/2,    0,  theta4,             d4],
-    [-sp.pi/2,   0,  theta5,             0],
-    [sp.pi/2,    0,  theta6,             d6],
+    [sp.sympify(alpha), parameters.get(a, a),
+     theta + sp.sympify(offset), parameters.get(d, d)]
+    for theta, (alpha, a, offset, d) in zip(
+        [theta1, theta2, theta3, theta4, theta5, theta6],
+        CONFIG["mdh"]["table"],
+    )
 ]
 
 # build each transformation matrix for each link

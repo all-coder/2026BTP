@@ -17,6 +17,7 @@ from rclpy.action import ActionClient
 from rclpy.signals import SignalHandlerOptions
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
+from utils.config import CONFIG
 from inverse_kinematics.pieper_ik import solve as solve_pieper
 from m1013.m1013_mdh import d1, d2, a3, d4, d6
 from m1013.m1013_inverse_kinematics import (
@@ -31,10 +32,10 @@ from utils.m1013_joint_interface import M1013JointInterface
 
 DEFAULT_TRAJECTORY_ACTION = "/dsr_moveit_controller/follow_joint_trajectory"
 
-# dsr_moveit_config_m1013/config/joint_limits.yaml (rad, rad/s, rad/s^2).
-MOVEIT_POSITION_LIMITS = np.array([6.2832, 6.2832, 2.7925, 6.2832, 6.2832, 6.2832])
-MOVEIT_VELOCITY_LIMITS = np.array([2.0944, 2.0944, 3.14, 3.927, 3.927, 3.927])
-MOVEIT_ACCELERATION_LIMITS = np.array([2.0944, 2.0944, 3.14, 3.927, 3.927, 3.927])
+# shared configured bounds in rad, rad/s, and rad/s^2
+MOVEIT_POSITION_LIMITS = np.array(CONFIG["joint_limits"]["position"]["upper"])
+MOVEIT_VELOCITY_LIMITS = np.array(CONFIG["joint_limits"]["velocity"])
+MOVEIT_ACCELERATION_LIMITS = np.array(CONFIG["joint_limits"]["acceleration"])
 TERMINAL_STATUSES = (
     GoalStatus.STATUS_SUCCEEDED,
     GoalStatus.STATUS_CANCELED,
@@ -248,7 +249,7 @@ def interpolate_joints(node, joints, duration, dt, intended=None, closed=False):
 
 # validate planner output before sending any command
 def validate_trajectory(node, trajectory):
-    if list(node.joint_names) != [f"joint_{index}" for index in range(1, 7)]:
+    if list(node.joint_names) != CONFIG["joint_names"]:
         raise ValueError("trajectory joint order must be joint_1 through joint_6.")
 
     if len(node.joint_limits) != 6:
@@ -275,7 +276,7 @@ def validate_trajectory(node, trajectory):
     if np.any(t < 0.0) or np.any(np.diff(t) <= 0.0):
         raise ValueError("planner times must be nonnegative and strictly increasing.")
 
-    velocity_limits = np.minimum(MOVEIT_VELOCITY_LIMITS, 3.2)
+    velocity_limits = np.minimum(MOVEIT_VELOCITY_LIMITS, CONFIG["ros2_control"]["velocity"])
     intervals = np.diff(t)[:, None]
     step_limits = np.minimum(velocity_limits * intervals, np.pi / 2.0)
     if np.any(np.abs(np.diff(q, axis=0)) > step_limits + 1e-9):
@@ -300,13 +301,12 @@ def validate_trajectory(node, trajectory):
     for sample in q:
         node.validate_joint_angles(sample)
 
-    # Enforce both the existing custom bounds above and these separate bounds.
-    # MoveIt velocity bounds also lie within the model URDF's velocity bounds.
+    # retain the configured moveit and ros2_control bounds
     checks = (
         (q, MOVEIT_POSITION_LIMITS, "MoveIt position", "rad"),
-        (q, 2.0 * math.pi, "ros2_control position", "rad"),
+        (q, CONFIG["ros2_control"]["position"], "ros2_control position", "rad"),
         (qd, MOVEIT_VELOCITY_LIMITS, "MoveIt velocity", "rad/s"),
-        (qd, 3.2, "ros2_control velocity", "rad/s"),
+        (qd, CONFIG["ros2_control"]["velocity"], "ros2_control velocity", "rad/s"),
         (qdd, MOVEIT_ACCELERATION_LIMITS, "MoveIt acceleration", "rad/s^2"),
     )
     for values, limits, name, units in checks:
@@ -589,7 +589,7 @@ def main(args=None):
     parser.add_argument("--duration", type=float, default=5.0)
     parser.add_argument("--dt", type=float, default=0.02)
     parser.add_argument("--points", type=int, default=15, help="intermediate cartesian ik waypoints")
-    parser.add_argument("--controller-name", default="/dsr_controller2")
+    parser.add_argument("--controller-name", default=CONFIG["ros"]["controller_name"])
     parser.add_argument(
         "--trajectory-action",
         default=DEFAULT_TRAJECTORY_ACTION,

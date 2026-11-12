@@ -10,6 +10,7 @@ import numpy as np
 from trajectory_validation import sources
 from trajectory_validation.outputs import plot_results, print_report
 from trajectory_validation.validation import KEYS, REQUIRED, UNITS, analyze, boundary_check, overall
+from utils.config import CONFIG
 
 
 ASSUMPTIONS = (
@@ -23,7 +24,7 @@ ASSUMPTIONS = (
     "Hardware dt filtering, zero real-mode SDK acceleration and fixed virtual-mode dynamics are outside reconstruction."
 )
 MODEL = (
-    "FK is the identified MDH base to link_6 flange, with joint_1..joint_6 in radians. "
+    f"FK is the identified MDH {CONFIG['frames']['base']} to {CONFIG['frames']['end_effector']} flange, with joint_1..joint_6 in radians. "
     "No attached TCP transform is applied. Nominal URDF geometry differs; live base/flange/TCP calibration is unverified. "
     "The spatial geometric Jacobian is [dp/dq; vee((dR/dq) R.T)], expressed in the MDH base at the flange origin. "
     "Normalization is Jn=[Jv/L; Jw], with L=abs(a3)+abs(d4)+abs(d6) metres; SVD metrics are dimensionless."
@@ -75,7 +76,7 @@ def configure_run(run, motion, kinematics, node, measured_q, pose_check):
         orientation_refinement=1e-4, sigma_refinement=0.05, plot_dt=0.005,
         waypoint_tolerances=pose_check.__defaults__, reference_q=None, cartesian_waypoints=None,
     )
-    provenance = f"Measured initial q (rad): {measured_q.tolist()}; existing JointState subscription {node.resolve_topic_name('/joint_states')}. Only joint position is acquired; freshness and physical origin are unverified."
+    provenance = f"Measured initial q (rad): {measured_q.tolist()}; existing JointState subscription {node.resolve_topic_name(CONFIG['ros']['joint_states_topic'])}. Only joint position is acquired; freshness and physical origin are unverified."
     run["metadata"].extend([provenance, ASSUMPTIONS, MODEL, REFINEMENT])
     for line in run["metadata"]:
         emit(line)
@@ -85,9 +86,9 @@ def configure_run(run, motion, kinematics, node, measured_q, pose_check):
     run["metadata"].append(f"Safety policy: {run['policy']}. No physical thresholds are inferred.")
     bounds = np.array(node.joint_limits, dtype=float)
     run["limits"] = [
-        ("q", bounds[:, 0], bounds[:, 1], "utils/m1013_joint_interface.py:M1013JointInterface.joint_limits"),
-        ("qd", -motion.MOVEIT_VELOCITY_LIMITS, motion.MOVEIT_VELOCITY_LIMITS, "m1013_trajectory.py:MOVEIT_VELOCITY_LIMITS"),
-        ("qdd", -motion.MOVEIT_ACCELERATION_LIMITS, motion.MOVEIT_ACCELERATION_LIMITS, "m1013_trajectory.py:MOVEIT_ACCELERATION_LIMITS"),
+        ("q", bounds[:, 0], bounds[:, 1], f"{sources.CONFIG_PATH}:joint_limits.position"),
+        ("qd", -motion.MOVEIT_VELOCITY_LIMITS, motion.MOVEIT_VELOCITY_LIMITS, f"{sources.CONFIG_PATH}:joint_limits.velocity"),
+        ("qdd", -motion.MOVEIT_ACCELERATION_LIMITS, motion.MOVEIT_ACCELERATION_LIMITS, f"{sources.CONFIG_PATH}:joint_limits.acceleration"),
     ]
     joint_types = []
     try:
@@ -135,7 +136,8 @@ def configure_run(run, motion, kinematics, node, measured_q, pose_check):
     context_row(run, "controller", "live controller applicability", "active controller, remappings, parameters, clock and prior derivatives unverified")
     context_row(run, "cartesian", "base and TCP calibration", MODEL)
     run["metadata"].append(f"Controller version {version}; nominal installed YAML {sources.CONTROLLER}; parameters {params}.")
-    paths = [sources.MOVEIT, sources.URDF, sources.INTERFACES, sources.CONTROLLER, sources.PACKAGE,
+    paths = [sources.CONFIG_PATH, sources.ROOT / "src/utils/config.py",
+             sources.MOVEIT, sources.URDF, sources.INTERFACES, sources.CONTROLLER, sources.PACKAGE,
              sources.ROOT / "src/m1013/m1013_cartesian_line.py", sources.ROOT / "src/m1013/m1013_trajectory.py",
              sources.ROOT / "src/m1013/m1013_inverse_kinematics.py", sources.ROOT / "src/m1013/m1013_mdh.py",
              sources.ROOT / "src/inverse_kinematics/pieper_ik.py", sources.ROOT / "src/utils/mdh.py",

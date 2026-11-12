@@ -17,9 +17,15 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.signals import SignalHandlerOptions
 from sensor_msgs.msg import JointState
 
+# preserve direct script imports
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-JOINT_NAMES = [f"joint_{index}" for index in range(1, 7)]
-DEFAULT_TOPIC = "/joint_states"
+from utils.config import CONFIG
+
+
+JOINT_NAMES = list(CONFIG["joint_names"])
+DEFAULT_TOPIC = CONFIG["ros"]["joint_states_topic"]
 OUTPUT_DIRECTORY = Path(__file__).resolve().parents[2] / "temp"
 
 

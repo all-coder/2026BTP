@@ -7,10 +7,12 @@ import numpy as np
 import sympy as sp
 import yaml
 
+from utils.config import CONFIG, CONFIG_PATH
+
 
 ROOT = Path(__file__).resolve().parents[2]
 VENDOR = ROOT / "src/doosan-robot2"
-JOINTS = [f"joint_{index}" for index in range(1, 7)]
+JOINTS = list(CONFIG["joint_names"])
 MOVEIT = VENDOR / "dsr_moveit2/dsr_moveit_config_m1013/config/joint_limits.yaml"
 URDF = VENDOR / "dsr_description2/urdf/m1013.urdf"
 INTERFACES = VENDOR / "dsr_description2/ros2_control/m1013.ros2_control.xacro"
@@ -72,50 +74,24 @@ def progress_value(planner, time, duration):
     return float(_basis_values(u, knots, 3) @ np.array([0, 0, 0, 1, 1, 1]))
 
 
-# retain independent configuration bounds with their precise provenance
+# read shared bounds while retaining the model joint types
 def limit_sources(motion):
-    moveit = yaml.safe_load(MOVEIT.read_text())["joint_limits"]
     joints = {joint.attrib["name"]: joint for joint in ET.parse(URDF).getroot().findall("joint")}
-    lower = np.array([float(joints[name].find("limit").get("lower")) for name in JOINTS])
-    upper = np.array([float(joints[name].find("limit").get("upper")) for name in JOINTS])
-    velocity = np.array([float(joints[name].find("limit").get("velocity")) for name in JOINTS])
+    position = CONFIG["joint_limits"]["position"]
+    lower = np.array(position["lower"], dtype=float)
+    upper = np.array(position["upper"], dtype=float)
+    control = CONFIG["ros2_control"]
     limits = [
-        ("q", lower, upper, str(URDF)),
-        ("qd", -velocity, velocity, str(URDF)),
-        ("q", -motion.MOVEIT_POSITION_LIMITS, motion.MOVEIT_POSITION_LIMITS,
-         "m1013_trajectory.py:MOVEIT_POSITION_LIMITS (custom validator constants)"),
-        ("q", np.full(6, -2.0 * np.pi), np.full(6, 2.0 * np.pi), "custom ros2_control position cap"),
-        ("qd", -np.minimum(motion.MOVEIT_VELOCITY_LIMITS, 3.2),
-         np.minimum(motion.MOVEIT_VELOCITY_LIMITS, 3.2), "custom velocity caps"),
+        ("q", lower, upper, f"{CONFIG_PATH}:joint_limits.position"),
+        ("qd", -motion.MOVEIT_VELOCITY_LIMITS, motion.MOVEIT_VELOCITY_LIMITS,
+         f"{CONFIG_PATH}:joint_limits.velocity"),
         ("qdd", -motion.MOVEIT_ACCELERATION_LIMITS, motion.MOVEIT_ACCELERATION_LIMITS,
-         "m1013_trajectory.py:MOVEIT_ACCELERATION_LIMITS"),
+         f"{CONFIG_PATH}:joint_limits.acceleration"),
+        ("q", np.full(6, -control["position"]), np.full(6, control["position"]),
+         f"{CONFIG_PATH}:ros2_control.position"),
+        ("qd", np.full(6, -control["velocity"]), np.full(6, control["velocity"]),
+         f"{CONFIG_PATH}:ros2_control.velocity"),
     ]
-    for key, low, high, enabled in (
-        ("q", "min_position", "max_position", None),
-        ("qd", None, "max_velocity", "has_velocity_limits"),
-        ("qdd", None, "max_acceleration", "has_acceleration_limits"),
-    ):
-        if enabled and not all(moveit[name].get(enabled) is True for name in JOINTS):
-            raise ValueError(f"required MoveIt {key} bounds are disabled or absent")
-        hi = np.array([moveit[name][high] for name in JOINTS], dtype=float)
-        lo = np.array([moveit[name][low] for name in JOINTS], dtype=float) if low else -hi
-        limits.append((key, lo, hi, str(MOVEIT)))
-    # interpret only the inspected xacro expressions rather than evaluating code
-    root = ET.parse(INTERFACES).getroot()
-    properties = {node.get("name"): node.get("value").replace(" ", "")
-                  for node in root.iter() if node.tag.endswith("property")}
-    if properties.get("double_pi") != "${2.0*pi}" or properties.get("neg_double_pi") != "${-2.0*pi}":
-        raise ValueError("unrecognized ros2_control xacro bound expressions")
-    symbols = {"${double_pi}": 2 * np.pi, "${neg_double_pi}": -2 * np.pi}
-    controls = {node.get("name"): node for node in root.iter("joint")}
-    for key, interface in (("q", "position"), ("qd", "velocity")):
-        lo, hi = [], []
-        for name in JOINTS:
-            node = controls[name].find(f"command_interface[@name='{interface}']")
-            values = {p.get("name"): p.text.strip() for p in node.findall("param")}
-            lo.append(symbols[values["min"]] if values["min"] in symbols else float(values["min"]))
-            hi.append(symbols[values["max"]] if values["max"] in symbols else float(values["max"]))
-        limits.append((key, np.array(lo), np.array(hi), str(INTERFACES)))
     for key, lo, hi, source in limits:
         if lo.shape != (6,) or hi.shape != (6,) or not np.all(np.isfinite([lo, hi])) or np.any(lo > hi):
             raise ValueError(f"invalid {key} bounds from {source}")

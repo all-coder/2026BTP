@@ -1,5 +1,7 @@
 import argparse
 import itertools
+import sys
+from pathlib import Path
 
 import rclpy
 from geometry_msgs.msg import PointStamped
@@ -12,12 +14,18 @@ from visualization_msgs.msg import (
     Marker,
 )
 
+# preserve direct script imports
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from utils.config import CONFIG
+
 
 class RvizPointGrid(Node):
     def __init__(self, cube_size, points_per_axis):
         super().__init__('rviz_point_grid')
 
-        self.frame_id = 'base_link'
+        self.frame_id = CONFIG["frames"]["base"]
         self.cube_size = cube_size
         self.points_per_axis = points_per_axis
         self.selected_name = None
@@ -42,7 +50,7 @@ class RvizPointGrid(Node):
         self.server.applyChanges()
 
         self.get_logger().info(
-            f'created {len(self.points)} points in a {cube_size:.3f} m cube centered on base_link'
+            f'created {len(self.points)} points in a {cube_size:.3f} m cube centered on {self.frame_id}'
         )
 
     # generate evenly spaced values including both cube faces
@@ -53,7 +61,7 @@ class RvizPointGrid(Node):
         step = (maximum - minimum) / float(count - 1)
         return [minimum + index * step for index in range(count)]
 
-    # create a cubic cartesian grid centered exactly at the base_link origin
+    # create a cubic cartesian grid centered at the configured base origin
     def _build_grid(self):
         half_size = self.cube_size / 2.0
         values = self._linspace(-half_size, half_size, self.points_per_axis)
@@ -145,7 +153,7 @@ class RvizPointGrid(Node):
             f'selected point: x={x:.4f}, y={y:.4f}, z={z:.4f}'
         )
 
-    # publish the selected point in the base_link frame
+    # publish the selected point in the configured base frame
     def _publish_selected_point(self, x, y, z):
         point = PointStamped()
         point.header.frame_id = self.frame_id
@@ -158,7 +166,7 @@ class RvizPointGrid(Node):
 
 def parse_arguments():
     parser = argparse.ArgumentParser(
-        description='display a clickable cubic point grid centered on base_link'
+        description=f"display a clickable cubic point grid centered on {CONFIG['frames']['base']}"
     )
 
     parser.add_argument(

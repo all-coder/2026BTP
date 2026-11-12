@@ -6,6 +6,7 @@ import numpy as np
 import sympy as sp
 import rclpy
 
+from utils.config import CONFIG
 from utils.joint_controller import JointController
 from m1013_mdh import (
     T,
@@ -256,8 +257,8 @@ def main(args=None):
 
     parser.add_argument("--samples", type=int, default=10)
     parser.add_argument("--duration", type=float, default=5.0)
-    parser.add_argument("--base-frame", default="base_link")
-    parser.add_argument("--end-effector-frame", default="link_6")
+    parser.add_argument("--base-frame", default=CONFIG["frames"]["base"])
+    parser.add_argument("--end-effector-frame", default=CONFIG["frames"]["end_effector"])
     parser.add_argument(
         "--equations-file",
         default="/home/niranjanm/main/btp/2026BTP/materials/m1013_mdh_parameter_identification_equations.md",
