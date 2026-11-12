@@ -30,7 +30,7 @@ def plot_results(directory, trajectory, result, limits, policy):
             for index, curve in enumerate(result["curves"]):
                 ax.plot(curve["t"], curve["states"][order][:, joint], color="C0",
                         label=("nominal controller spline" if order == 0 else "analytic nominal spline derivative") if index == 0 else None)
-            label = "original q" if order == 0 else (result.get("derivative_label", "original planner qd/qdd") if order < 3 else "gradient of original qdd (estimate)")
+            label = "original q" if order == 0 else (result.get("derivative_label", "original planner qd/qdd") if order < 3 else result.get("jerk_label", "gradient of original qdd (estimate)"))
             ax.plot(t, waypoint_values[order][:, joint], "x", color="C1", label=label)
             sources = [(lo[joint], hi[joint], Path(source).name) for key, lo, hi, source in limits if key == KEYS[order]]
             if order == 3 and policy.get("jerk_limits_rad_s3") is not None:
@@ -132,7 +132,7 @@ def print_report(metadata, result, images, emit):
     violations = [row for row in result["rows"] if row["status"] == "FAIL"]
     missing = [row for row in result["rows"] if row["status"] == "BLOCKED/UNVERIFIED"]
     lines = [f"# Trajectory analysis: {result['overall']}", "", metadata, "",
-             "Analysis is informational: it does not gate or change normal execution and does not certify physical safety.",
+             "Diagnostics do not certify physical safety; trajectory generation applies separate source-model rejection gates.",
              "Trajectory and kinematic results are calculated references, not physical measurements. See initial-state provenance above.", "",
              *[f"- {key}: {value}" for key, value in result["categories"].items()], "",
              f"Recorded failures: {len(violations)}; unverified checks: {len(missing)}.",
@@ -140,7 +140,7 @@ def print_report(metadata, result, images, emit):
              f"unresolved leaves: {sum(row['status'] != 'PASS' for row in result['coverage'])}.",
              "Finite adaptive sampling does not prove continuous singularity avoidance or continuous Cartesian accuracy.",
              "Limits, signed margins, failures and unavailable thresholds are printed in the terminal.",
-             "Original qd/qdd retain the existing analytical or finite-difference provenance. Original jerk is an additional gradient estimate. Reconstructed qd/qdd/jerk are analytic spline derivatives.",
+             f"Original derivatives: {result.get('derivative_label', 'original planner qd/qdd')}; jerk: {result.get('jerk_label', 'gradient estimate')}. Reconstructed derivatives are analytical.",
              "Matching supplied q/qd/qdd at waypoints is an interpolation constraint, not independent verification of the trajectory or physical tracking.",
              "Boundary q/qd/qdd residual tolerances are numerical roundoff criteria, not physical tracking tolerances. Exterior rest values are assumptions.",
              "Jerk magnitude and jerk jumps are separate: jumps are informational unless an explicit jump policy was supplied.",

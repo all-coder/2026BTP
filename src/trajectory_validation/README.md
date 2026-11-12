@@ -1,95 +1,90 @@
-# M1013 trajectory validation
+# M1013 joint spline trajectories and validation
 
-Use the existing `m1013.m1013_cartesian_line --plan` entry point. Reusable validation, interpolation analysis, terminal reporting and plotting reside in this directory. The separate standalone driver has been removed.
+The Cartesian line and circle entry points use Approach A: compulsory Cartesian poses, sequential Pieper IK, one six-dimensional degree-five interpolating joint B-spline, and quintic time scaling. Existing joint planners remain available through `m1013.m1013_trajectory --space joint`. Cartesian CLI `--planner` choices remain accepted for compatibility; all Cartesian and associated positioning trajectories now use quintic timing, with `quintic` the Cartesian CLI default.
 
-The command reads initial joint positions through the existing ROS interface and generates trajectories with the existing planner and Pieper helpers. In `--plan` mode it returns before any positioning, trajectory execution or measured-arrival check. Creating the interface's publisher and stop client does not send commands; the publisher is immediately destroyed. Calculated references do not certify physical safety.
+Implementation has been reviewed through source inspection only. No imports, syntax compilation, automated tests, builds, analysis runs, simulation, ROS commands, or physical motion were run during implementation.
 
-Implementation was reviewed manually as source only. No analysis invocation, numerical experiment, import check, syntax compilation, test, simulation, ROS launch, or physical command was performed during implementation. Dependencies are the project's existing NumPy, SymPy, Matplotlib, PyYAML and ROS Jazzy Python packages; no dependency or controller configuration was changed.
+## Pipeline
 
-## Commands
+`--points N` means N intermediate Cartesian waypoints, excluding both endpoints. With `--points 15`, the line has 17 compulsory configurations: the starting joint configuration and 16 sequential IK solutions. Duration and sample interval do not determine the IK count. With an optional `--start`, a separate positioning IK solution and joint move may be required; both phases are validated before either can execute. The existing measured-state confirmation is retained before execution and after positioning. A hypothetical positioned start is not a measured arrival in planning mode.
 
-From `/home/niranjanm/main/btp/2026BTP`, in an environment containing the existing ROS dependencies:
+Line positions and angle-axis orientation interpolation retain the existing geometry. Circle center, radius, plane basis, signed sweep, start angle and fixed base-frame flange orientation retain their meanings. Circle angular waypoint steps must be smaller than 90 degrees; increase `--points` to resolve them. A full circle explicitly closes its Cartesian pose, rejects a different final joint configuration (including an extra revolution), and uses periodic spline boundary conditions. Open splines use zero second and third *path* derivatives at both ends; these four boundary conditions permit degree five even with only two compulsory configurations. They do not force stops at intermediate waypoints.
 
-```bash
-source /opt/ros/jazzy/setup.bash
-source /home/niranjanm/main/btp/2026BTP/install/setup.bash
+The joint spline uses SciPy `make_interp_spline(..., k=5, axis=0)` with uniform parameters in [0,1]. Simple internal knots give C4 path continuity, including continuous jerk. Compulsory joint configurations are interpolation data, rather than the existing cubic planner's control polygon. Every compulsory pose is checked using the existing FK and pose tolerances. Pieper's optional branch lock retains the reference shoulder, elbow and wrist assembly modes; equivalent joint angles remain nearest to the preceding solution. Unreachable poses, branch loss, and excessive IK steps are rejected.
 
-export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
+`quintic.time_scaling()` reuses the previous quintic equations and adds the analytical third derivative. For tau=t/T:
 
-python3 -m m1013.m1013_cartesian_line \
-  --plan --planner quintic \
-  --end 0.5 0.1 0.7 --duration 5 --dt 0.02
+- s=10 tau^3 - 15 tau^4 + 6 tau^5
+- sd=30 tau^2 (1-tau)^2/T
+- sdd=60 tau (1-tau)(1-2tau)/T^2
+- sddd=60 (1-6tau+6tau^2)/T^3
 
-python3 -m m1013.m1013_cartesian_line \
-  --plan --planner cubic_bspline \
-  --end 0.5 0.1 0.7 --duration 5 --dt 0.02
-```
+The analytical chain rule is qd=Q' sd, qdd=Q'' sd^2+Q' sdd, qddd=Q''' sd^3+3Q'' sd sdd+Q' sddd. No additional IK or numerical differentiation is used for trajectory samples. `qddd` is optional metadata; ROS messages keep the existing timestamps, positions, velocities and accelerations.
 
-These endpoints are illustrative; reachability and validation outcomes have not been evaluated. XYZ is metres in the identified MDH base frame; the endpoint is the flange origin. No tool offset is applied. Orientation is retained using the existing Cartesian helper. Both planner choices are explicit; the existing default remains `lspb`. Its continuous intended-reference adapter is unavailable, so dependent checks remain unverified. Without `--plan`, existing motion execution is unchanged.
+Quintic progress is inverted by bounded bisection at every compulsory parameter. Each resulting time interval is evenly subdivided with spacing at most `--dt` and at least one interior sample, so compulsory timestamps are explicit without almost coincident ordinary samples. Samples need not be globally uniform. Waypoint values are retained exactly in the message arrays; spline interpolation and inverse timing are checked to floating point tolerances. Nanosecond timestamp collapse is rejected. Controller reconstruction uses the same integer nanosecond conversion as message serialization.
 
-Optional `--start X Y Z` follows the existing start-pose IK and positioning decision. If required, a separate five-second joint-space positioning trajectory is analyzed with `dt=min(requested dt,0.02)`. It is never executed. Its Cartesian reference is FK of the intended joint law, since a positioning joint move is not a Cartesian line. Main Cartesian analysis assumes that the calculated starting configuration has been reached. There is no measured confirmation. Each phase resets its nominal time to zero and saves in its own subdirectory.
+## Required safety policy
 
-The Cartesian CLI has no policy-file argument; the existing integration uses an empty policy and reports missing thresholds in the terminal. The retained `sources.read_policy()` helper and `policy.example.json` describe the existing threshold schema for library callers. Null placeholders are not usable physical thresholds. The keys are:
+Both entry points require `--safety-policy FILE`, including planning mode. Copy `policy.example.json` to an operator-owned path and fill in sourced limits and calibrated criteria. The template intentionally contains null values and is rejected until completed. No robot hardware jerk limits or calibrated singularity thresholds were found in the inspected configuration, so none are supplied by this implementation. A `source` string records provenance; software cannot authenticate that provenance or calibrate the supplied values.
 
 | Key | Meaning |
 | --- | --- |
-| `source` | Required provenance description when supplying a file |
-| `jerk_limits_rad_s3` | Six nonnegative absolute jerk limits |
-| `position_error_m` | Maximum FK position error |
-| `orientation_error_rad` | Maximum rotation-geodesic error |
-| `min_sigma` | Minimum normalized geometric-Jacobian singular value |
+| `source` | Nonempty provenance for the supplied values |
+| `jerk_limits_rad_s3` | Six strictly positive joint jerk limits from verified specifications or configuration |
+| `position_error_m` | Positive allowed Cartesian position deviation between compulsory poses |
+| `orientation_error_rad` | Positive allowed rotation-geodesic deviation between compulsory poses |
+| `min_sigma` | Positive minimum singular value for the normalized Jacobian below |
 | `max_condition` | Maximum normalized condition number, at least one |
-| `jerk_jump_limits_rad_s3` | Optional six absolute left/right jump limits |
+| `joint_overshoot_rad` | Optional allowed joint excursion beyond each span's endpoint envelope; default zero |
+| `max_ik_step_rad` | Optional stricter IK joint step bound in (0, pi/2]; default the existing pi/2 bound |
+| `jerk_jump_limits_rad_s3` | Optional six positive bounds on reconstructed controller jerk jumps, including exterior rest boundaries |
 
-Missing jerk, Cartesian-error or singularity thresholds block their checks. Missing jump policy leaves jumps informational. Numerical boundary residual checks use `256*machine_epsilon*max(1, coefficient absolute sums, endpoint magnitudes)` separately for each joint and derivative; these are arithmetic checks, not physical tolerance choices. The selected rest-to-rest planners' original endpoint qd/qdd are checked against exactly zero. No arrays or thresholds are clamped, smoothed, relaxed or retimed.
+The default zero overshoot allowance also rejects reversals exceeding numerical residuals. Smooth paths with extrema between compulsory samples, especially circles, may require an explicitly reviewed positive allowance. Joint position limits and Cartesian tolerances continue to apply independently. Overshoot checks also compare total variation with endpoint displacement. No joint derivatives or positions are clipped.
 
-## Generation and model provenance
+Joint limits reuse `sources.limit_sources()` and the existing custom validator: independent MoveIt YAML, URDF, ros2_control Xacro and interface bounds are all enforced. Their differences are retained. Source acceleration bounds are configuration values, not measured actuator capability.
 
-`m1013_cartesian_line.load_motion()` redirects the MDH module's import-time `open()` to an in-memory stream. The entry point creates the existing state interface, reads initial joints, then calls its existing `analyze_plan()` branch. The generation path is `load_planner()` -> existing `cartesian_path()` -> existing `solve_pose()` -> Pieper only. Its q/qd/qdd, differentiation and endpoint assignments are preserved. Positioning uses the selected existing joint planner and Pieper's calculated starting solution. `analysis.analyze_segment()` consumes the supplied arrays without regenerating a joint trajectory or changing the samples.
+The existing `sources.geometric_model()` differentiates the identified symbolic FK, evaluates the spatial geometric Jacobian [dp/dq; vee((dR/dq) R.T)], and computes singular values. Its normalization is Jn=[Jv/L; Jw], with L=abs(a3)+abs(d4)+abs(d6) metres. Metrics are dimensionless under the radians-as-dimensionless convention. Thresholds must be calibrated for this exact model, flange origin, base frame and normalization. The same symbolic transform is numerically evaluated for dense FK checks; no additional kinematic model is introduced.
 
-The intended continuous scalar reference uses the existing quintic equation and the existing B-spline `_basis_values()` with the six scalar endpoint controls and knots constructed by the current planner. This small evaluation adapter is necessary because the existing `plan()` accepts duration/dt rather than arbitrary evaluation times. It supports the default no-intermediate-controls law only. It does not reconstruct the intended Cartesian reference from the joint spline. Reference poses hold outside `[0,duration]` only to handle nanosecond rounding at the final sample. Original timestamps are always retained.
+Spline spans are converted to normalized polynomial coefficients. Existing root isolation and extrema utilities check position overshoot and joint bounds, including between compulsory waypoints. Continuous planned derivative bounds use path-derivative extrema and quintic maxima |sd|<=1.875/T, |sdd|<=10/(sqrt(3)T^2), |sddd|<=60/T^3. Products are bounded conservatively. Requested duration is a minimum: it is increased when needed, with a 2 percent numerical margin, and actual duration is printed. This is conservative uniform retiming, not time-optimal scaling or a torque-constrained planner.
 
-The FK is `m1013_inverse_kinematics.forward_kinematics()`, using the identified MDH constants, not the nominal URDF dimensions. The six joints follow joint_1 through joint_6 in radians. There is no existing full geometric Jacobian: `jacobian_ik._jacobian()` is a 3x6 numerical position Jacobian. Analysis differentiates the existing symbolic FK to obtain columns `[dp/dq_i; vee((dR/dq_i) R.T)]`, a 6x6 spatial geometric Jacobian expressed in the MDH base frame at the flange origin. No Jacobian IK solver is called.
+Geometric checks evaluate endpoints and midpoints recursively, with path spacing at most 1/256 and polynomial joint excursion at most 0.02 rad per accepted leaf. Additional refinement responds to Cartesian-error curvature and singular-value/condition curvature relative to the configured margins. Refinement depth is limited to 14; unresolved coverage is rejected. Controller intervals receive the same checks with at least eight subdivisions per interval. These are sampling controls, not hardware tolerances. Finite sampling does not prove continuous Cartesian accuracy or singularity clearance; polynomial root calculations are floating point numerical checks, not interval-arithmetic certificates.
 
-Translation has units m/rad and rotation rad/rad. Normalize with `Jn=[Jv/L; Jw]`, where `L=abs(a3)+abs(d4)+abs(d6)` metres is the existing link-length scale. This makes the row blocks comparable and the SVD metrics dimensionless under radians-as-dimensionless convention. Thresholds must correspond to this normalization. It is neither a universal singularity criterion nor a payload-dependent dynamic metric. MDH/URDF geometry differs; mapping to a live base, flange and tool/TCP calibration remains unverified.
+The nominal controller's quintic interpolation is reconstructed from the serialized q/qd/qdd samples. Position, velocity, acceleration and jerk extrema are checked for every interval using existing analytical polynomial derivatives and stationary roots. Position and clearance failures reject the geometry. Derivative violations increase duration and regenerate timing, with at most eight attempts. Optional jerk-jump bounds are also enforced; exact controller jerk continuity is unsupported and zero jump bounds are rejected.
 
-Limits are read independently from the actual source MoveIt YAML, description URDF, ros2_control Xacro and existing motion validator constants. The actual MoveIt YAML position bounds differ from the constants labelled MoveIt in the existing execution code. Conflicts are retained, individually checked and reported. Configured acceleration bounds are not claimed as measured physical capabilities. No project jerk limit or normalized singularity threshold was found. Per-run source hashes, selected YAML, installed version, arguments and thresholds are printed in the terminal.
+Before an Approach A goal is submitted, the live selected controller's parameter service must confirm spline interpolation, joint order, supported command interfaces and unit clock scaling without external scaling interfaces. The local installed JTC version must be the reviewed 4.40.1. Missing or incompatible parameters reject execution. The existing complete FollowJointTrajectory goal, signed derivatives, cancellation and stop fallback remain in use. No direct servo fallback was added. Parameters changing after the check remain an external assumption.
 
-## Controller reconstruction
+## Commands
 
-The existing reconstruction targets the previously reviewed JTC 4.40.1 q/qd/qdd spline contract. `sources.controller_evidence()` reads the installed version and configuration during a future run; differences are reported as unverified. No active controller was queried or runtime verification performed during this refactor.
+From the repository root in the existing sourced ROS environment, set `M1013_SAFETY_POLICY` to a completed, reviewed policy file:
 
-The integration reads the workspace installed `dsr_controller2` YAML at `sources.CONTROLLER`. All curves remain explicitly nominal. Different versions, non-spline selection, changed joint order/wrapping or nonunit scaling are reported as unsupported/unverified. The separate MoveIt mock configuration is not assumed to be the active hardware configuration.
+```bash
+export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
 
-For each serialized interval h, use normalized u=(t-t0)/h and q(u)=sum(c_k*u^k). With c0=q0, c1=h*v0, c2=h²*a0/2, define D=q1-c0-c1-c2, V=h*v1-c1-2c2, A=h²*a1-2c2. Then c3=10D-4V+A/2, c4=-15D+7V-A, c5=6D-3V+A/2. The kth time derivative is the kth u derivative divided by h^k. Segment durations come from integer nanosecond differences, avoiding subtraction of rounded absolute seconds.
+python3 -m m1013.m1013_cartesian_line \
+  --start 0.45 0.0 0.7 --end 0.5 0.1 0.7 \
+  --points 15 --planner quintic --duration 5.0 --dt 0.02 \
+  --safety-policy "${M1013_SAFETY_POLICY:?set a verified safety policy path}"
 
-Extrema include endpoints and real roots of the next derivative: velocity for position, acceleration for velocity, jerk for acceleration, and snap for jerk. Root isolation recursively partitions by derivative roots, bisects sign changes for at most 80 steps to normalized width 1e-13, and includes stationary near-tangencies when the coefficient-normalized residual is at most `1e-12*polynomial_length`. Exact zero leading coefficients and constant/zero polynomials are handled. Near-tangency candidates add conservative evaluations. Plot resolution never determines extrema. This is floating-point numerical root isolation, not interval-arithmetic certification.
+python3 -m m1013.m1013_cartesian_circle --execute \
+  --center 0.45 0.0 0.7 --radius 0.05 --plane xy \
+  --start-angle 0 --sweep 360 --direction ccw \
+  --points 63 --planner quintic --duration 5.0 --dt 0.02 \
+  --safety-policy "${M1013_SAFETY_POLICY:?set a verified safety policy path}"
+```
 
-Exterior-rest boundaries are assumptions. In particular, non-rest final fields invalidate a rest extension and are reported by endpoint checks. Bounded jerk and continuity of jerk are separate; all left/right values and jumps are retained. Controller applicability remains BLOCKED/UNVERIFIED because this command cannot establish live parameters, pre-start state or frame/tool calibration. Nominal categories can still PASS or FAIL independently.
+Coordinates are illustrative, in metres in the identified MDH base frame. Reachability, clearance and actual required duration have not been evaluated. Omit line `--start` to use the measured current configuration without a positioning phase. Add `--plan` to the line command, or replace circle `--execute` with `--plan`, for planning without motion. Both planning modes still read measured joints through ROS. Line planning retains the existing terminal and PNG diagnostics under `temp/trajectory_analysis_*`; live controller and physical-context categories remain explicitly unverified. Circle planning prints the validated model-based plan without motion.
 
-## Adaptive coverage and diagnostics
+## Mathematical reference and limits
 
-Every original waypoint receives FK, rotation-geodesic error, sigma_min and condition-number evaluation. Every segment receives endpoint and midpoint evaluations. Recursive subdivision accepts a leaf only when its width is at most 0.05 s, its exact polynomial joint excursion is at most 0.02 rad for every joint, midpoint error curvature is at most 1e-5 m and 1e-4 rad, sigma curvature is at most 5% of max(1e-12,mid sigma), and condition curvature is at most 5% of max(1,mid condition). Sampled threshold crossings trigger refinement. Maximum depth is 10; leaves still exceeding criteria are unresolved. All values are existing sampling controls, not acceptance thresholds. Every segment is independently covered; dyadic samples are cached within a segment. There is no global sample or violation truncation.
+The primary reference is `materials/MR.pdf`, Modern Robotics, December 2019 preprint of the updated first edition:
 
-Finite sampling cannot prove continuous singularity avoidance or continuous Cartesian accuracy. Branch IDs are unavailable from the current Pieper return contract and are explicitly unverified; raw-angle steps, excess revolutions and derivative secants are checked separately. Unexpected joint steps use the existing pi/2 policy and independently sourced velocity bounds. Checks never unwrap or modify joint samples. Missing required thresholds or unresolved checks prevent overall PASS. Known failures take precedence in the overall status, while blocked categories remain visible. Exit status is 0 for PASS, 1 for FAIL, 2 for BLOCKED/UNVERIFIED. Current live-context and branch limitations keep an otherwise passing run unverified.
+- Section 5.3, pp. 189 onward: singularities as loss of Jacobian rank.
+- Chapter 6, pp. 217 onward: IK multiplicity and reference-dependent solutions.
+- Section 9.1, pp. 327-328, equations 9.1-9.2: separate geometric path and time scaling, with chain-rule derivatives.
+- Section 9.2.2.1, pp. 332-333: quintic endpoint position, velocity and acceleration constraints.
+- Section 9.3, pp. 336-338: via-point polynomial continuity and spline alternatives.
+- Section 9.4, pp. 338 onward: actuator-constrained time scaling; this implementation does not implement that time-optimal algorithm.
 
-Checks, waypoint results, configuration metrics, segment candidates, margins, joins and adaptive leaves are reported in the terminal. Only initial joint positions come from the existing subscription; trajectory tracking feedback is not acquired. Controller tracking, wall-time playback, collisions, workspace obstacles, actuator torque, thermal/load limits, dynamics, TCP calibration, cancellation/stopping behavior and physical safety are outside this nominal analysis.
+SciPy interpolation boundary conditions, uniform waypoint parameters, inverse-time bisection, numerical margins, sampling/refinement rules and the policy schema are implementation decisions. The textbook's control-polygon convex-hull discussion is not an assertion that an interpolating spline remains inside the hull of the compulsory configurations.
 
-## Expected artifacts
-
-One unique `/home/niranjanm/main/btp/2026BTP/temp/trajectory_analysis_<UTC timestamp>_<random suffix>/` directory contains images in `cartesian/` and, when needed, `positioning/`:
-
-- `joint_1.png` through `joint_6.png`: separate 2x2 q/qd/qdd/jerk grids, original values, nominal splines, independent limit lines, analytic candidates and violations; jerk segments and jump indicators remain separate.
-- `singularity.png`, `endpoint_start.png`, `endpoint_end.png`.
-
-No CSV, JSON, NPZ, terminal log or text report is saved. Failures, violations, missing thresholds, source provenance and summaries remain in the terminal. Generation or reconstruction failures can leave fewer images or an empty directory. Previous runs are never deleted. No example output artifacts were generated during this refactor.
-
-## Module layout
-
-- `analysis.py`: run setup, context, reference adapters, phase analysis and summaries.
-- `validation.py`: existing checks, adaptive diagnostics and nominal controller reconstruction.
-- `polynomials.py`: existing reconstruction coefficients, derivatives, roots, extrema and timestamp serialization.
-- `sources.py`: existing model, limits, controller evidence, fingerprints and policy reader.
-- `outputs.py`: PNG plots and terminal summary formatting.
-
-These directories use the existing namespace-package layout with `src` on `PYTHONPATH`; no separate executable or packaging configuration is required. Planning remains in `trajectory_planning/{lspb,cubic_bspline,quintic}.py`, including the shared `_sample_times` and `_vector` utilities in `lspb.py`. Source concerns and review limits are recorded separately in [concerns.md](../../materials/audit_reports/concerns.md).
+Exact Cartesian line/circle motion and constant Cartesian orientation between compulsory configurations are not guaranteed by a joint spline; configured deviation tolerances govern acceptance. Existing Cartesian paths contain no collision checker, and this change does not create collision-free planning. Workspace obstacles, self-collision, TCP/base calibration, initial rest, measured-state freshness, tracking error, payload/torque/thermal limits, emergency stopping and physical acceleration/jerk require separate validation. The vendor hardware path filters commands, uses zero SDK acceleration in real mode and fixed virtual-mode dynamics. Controller quintics are C2; their bounded jerk can jump at sample boundaries even though the planned joint path has continuous internal jerk. Controller nominal limits do not certify physical robot limits or smoothness.

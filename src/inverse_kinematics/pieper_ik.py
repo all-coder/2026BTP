@@ -52,7 +52,7 @@ def _wrist_solutions(R36, reference, tol):
 
 
 # solve the m1013 pieper inverse kinematics from craig's modified dh formulation
-def solve(target, initial_q, d1, d2, a3, d4, d6, tol=1e-9):
+def solve(target, initial_q, d1, d2, a3, d4, d6, tol=1e-9, lock_branch=False):
     target = np.asarray(target, dtype=float)
     reference = np.asarray(initial_q, dtype=float)
 
@@ -82,6 +82,7 @@ def solve(target, initial_q, d1, d2, a3, d4, d6, tol=1e-9):
         g1_values.append(-g1_abs)
 
     solutions = []
+    reference_g1 = a3 * math.sin(reference[1]) + d4 * math.sin(reference[1] + reference[2])
 
     for g1 in g1_values:
         # recover theta1 from the planar rotation of [g1, d2]
@@ -117,6 +118,13 @@ def solve(target, initial_q, d1, d2, a3, d4, d6, tol=1e-9):
             R36 = R03.T @ R06
 
             for wrist_angles in _wrist_solutions(R36, reference, tol):
+                # retain the reference shoulder, elbow, and wrist assembly modes
+                if lock_branch and (
+                    g1 * reference_g1 <= 0.0
+                    or s3 * math.sin(reference[2]) <= 0.0
+                    or math.sin(wrist_angles[1]) * math.sin(reference[4]) <= 0.0
+                ):
+                    continue
                 solution = [theta1, theta2, theta3] + wrist_angles
 
                 # choose the equivalent six-angle solution nearest to the reference

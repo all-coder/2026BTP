@@ -40,6 +40,7 @@ def geometric_model(kinematics, model, length):
         ))
     jacobian = sp.Matrix.hstack(*columns)
     evaluate = sp.lambdify(kinematics.JOINTS, jacobian, "numpy", cse=True)
+    pose = sp.lambdify(kinematics.JOINTS, transform, "numpy", cse=True)
     if length is None:
         length = sum(abs(kinematics.MDH_VALUES[key])
                      for key in (model.a3, model.d4, model.d6))
@@ -52,6 +53,7 @@ def geometric_model(kinematics, model, length):
         condition = float(singular[0] / smallest) if smallest > 0.0 else float("inf")
         return smallest, condition
 
+    metrics.pose = lambda q: np.asarray(pose(*q), dtype=float)
     return metrics, length
 
 
@@ -59,9 +61,9 @@ def geometric_model(kinematics, model, length):
 def progress_value(planner, time, duration):
     u = float(time) / duration
     if planner == "quintic":
-        v = min(u, 1.0 - u)
-        blend = v ** 3 * (10.0 + v * (-15.0 + 6.0 * v))
-        return blend if u <= 0.5 else 1.0 - blend
+        from trajectory_planning.quintic import time_scaling
+
+        return float(time_scaling(time, duration)[0])
     if planner != "cubic_bspline":
         raise ValueError(f"continuous reference adapter is unavailable for {planner}; nominal joint reconstruction remains available")
     from trajectory_planning.cubic_bspline import _basis_values
@@ -81,7 +83,12 @@ def limit_sources(motion):
         ("q", lower, upper, str(URDF)),
         ("qd", -velocity, velocity, str(URDF)),
         ("q", -motion.MOVEIT_POSITION_LIMITS, motion.MOVEIT_POSITION_LIMITS,
-         "m1013_trajectory.py:35 (custom validator constants; not actual MoveIt positions)"),
+         "m1013_trajectory.py:MOVEIT_POSITION_LIMITS (custom validator constants)"),
+        ("q", np.full(6, -2.0 * np.pi), np.full(6, 2.0 * np.pi), "custom ros2_control position cap"),
+        ("qd", -np.minimum(motion.MOVEIT_VELOCITY_LIMITS, 3.2),
+         np.minimum(motion.MOVEIT_VELOCITY_LIMITS, 3.2), "custom velocity caps"),
+        ("qdd", -motion.MOVEIT_ACCELERATION_LIMITS, motion.MOVEIT_ACCELERATION_LIMITS,
+         "m1013_trajectory.py:MOVEIT_ACCELERATION_LIMITS"),
     ]
     for key, low, high, enabled in (
         ("q", "min_position", "max_position", None),
@@ -148,7 +155,8 @@ def read_policy(path):
     if path is None:
         return {}
     data = json.loads(Path(path).read_text())
-    scalar = ("position_error_m", "orientation_error_rad", "min_sigma", "max_condition")
+    scalar = ("position_error_m", "orientation_error_rad", "min_sigma", "max_condition",
+              "joint_overshoot_rad", "max_ik_step_rad")
     vectors = ("jerk_limits_rad_s3", "jerk_jump_limits_rad_s3")
     if not isinstance(data, dict) or set(data) - set((*scalar, *vectors, "source")):
         raise ValueError("policy must be an object with only documented keys")
@@ -167,4 +175,22 @@ def read_policy(path):
             raise ValueError(f"invalid nonnegative finite threshold: {key}; expected {shape}")
         if key == "max_condition" and value < 1:
             raise ValueError("max_condition must be at least one")
+    return data
+
+
+# require sourced thresholds without inferring unavailable hardware specifications
+def execution_policy(path):
+    data = read_policy(path)
+    data = {key: value for key, value in data.items() if value is not None}
+    required = ("jerk_limits_rad_s3", "position_error_m", "orientation_error_rad",
+                "min_sigma", "max_condition")
+    missing = [key for key in required if data.get(key) is None]
+    if missing:
+        raise ValueError(f"--safety-policy requires verified values for {', '.join(missing)}")
+    if any(np.any(np.asarray(data[key]) <= 0.0) for key in required):
+        raise ValueError("required safety thresholds must be strictly positive")
+    if not 0.0 < data.get("max_ik_step_rad", np.pi / 2.0) <= np.pi / 2.0:
+        raise ValueError("max_ik_step_rad must be in (0, pi/2]")
+    if "jerk_jump_limits_rad_s3" in data and np.any(np.asarray(data["jerk_jump_limits_rad_s3"]) <= 0.0):
+        raise ValueError("jerk jump bounds must be positive; exact controller jerk continuity is unsupported")
     return data

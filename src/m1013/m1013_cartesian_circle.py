@@ -53,11 +53,26 @@ def plane_axes(plane, normal=None, plane_x=None):
     return n, u, v
 
 
+# evaluate circle positions at the requested progress values
+def circle_positions(s, center, radius, u, v, start_angle, sweep):
+    s = np.asarray(s, dtype=float)
+    angle0 = np.radians(start_angle % 360.0)
+    angles = angle0 + np.radians(sweep) * s
+    if abs(sweep) == 360.0:
+        angles = np.where(s == 1.0, angle0, angles)
+    positions = np.asarray(center, dtype=float) + radius * (
+        np.cos(angles)[:, None] * u + np.sin(angles)[:, None] * v
+    )
+    if not np.all(np.isfinite(positions)):
+        raise ValueError("circle coordinates overflow; reduce --center or --radius")
+    return positions
+
+
 # evaluate the circle while holding the flange rotation fixed in the base frame
 def circle_poses(progress, center, radius, u, v, start_angle, sweep, rotation):
     s = np.asarray(progress["q"], dtype=float)
-    if s.ndim != 2 or s.shape[1] != 1 or len(s) < 3:
-        raise ValueError("circle needs at least three scalar progress samples")
+    if s.ndim != 2 or s.shape[1] != 1 or len(s) < 2:
+        raise ValueError("circle needs at least two scalar progress samples")
     s = s[:, 0]
     if (
         not np.all(np.isfinite(s))
@@ -69,14 +84,8 @@ def circle_poses(progress, center, radius, u, v, start_angle, sweep, rotation):
 
     angles = np.radians(start_angle % 360.0) + np.radians(sweep) * s
     if np.any(np.abs(np.diff(angles)) >= np.pi / 2.0):
-        raise ValueError("circle angular steps must be smaller than 90 degrees; reduce --dt")
-    positions = np.asarray(center, dtype=float) + radius * (
-        np.cos(angles)[:, None] * u + np.sin(angles)[:, None] * v
-    )
-    if not np.all(np.isfinite(positions)):
-        raise ValueError("circle coordinates overflow; reduce --center or --radius")
-    if abs(sweep) == 360.0:
-        positions[-1] = positions[0]
+        raise ValueError("circle angular steps must be smaller than 90 degrees; increase --points")
+    positions = circle_positions(s, center, radius, u, v, start_angle, sweep)
 
     poses = np.repeat(np.eye(4)[None, :, :], len(s), axis=0)
     poses[:, :3, :3] = rotation
@@ -142,7 +151,8 @@ def main(args=None):
         "--pose", nargs=3, type=float, metavar=("ROLL", "PITCH", "YAW"),
         help="fixed base-frame rpy in degrees; default: measured initial orientation",
     )
-    parser.add_argument("--planner", choices=("lspb", "cubic_bspline", "quintic"), default="lspb")
+    parser.add_argument("--planner", choices=("lspb", "cubic_bspline", "quintic"), default="quintic",
+                        help="legacy selector retained; cartesian trajectories use joint splines with quintic timing")
     parser.add_argument("--duration", type=float, default=30.0, help="arc duration in seconds")
     parser.add_argument(
         "--dt", type=float, default=0.02,
@@ -152,6 +162,7 @@ def main(args=None):
         "--positioning-duration", type=float, default=10.0,
         help="separate joint-space approach duration in seconds",
     )
+    parser.add_argument("--points", type=int, default=63, help="intermediate cartesian ik waypoints, excluding endpoints")
     parser.add_argument(
         "--controller-name", default="/dsr_controller2",
         help="Doosan controller used by the existing stop fallback",
@@ -173,12 +184,14 @@ def main(args=None):
         parser.error("--sweep must be finite and in (0, 360]")
     if not np.isfinite(parsed.duration) or parsed.duration <= 0.0:
         parser.error("--duration must be positive and finite")
-    if not np.isfinite(parsed.dt) or not 0.0 < parsed.dt < parsed.duration:
-        parser.error("--dt must be positive, finite, and smaller than --duration")
+    if not np.isfinite(parsed.dt) or parsed.dt <= 0.0:
+        parser.error("--dt must be positive and finite")
     if not np.isfinite(parsed.positioning_duration) or parsed.positioning_duration <= 0.0:
         parser.error("--positioning-duration must be positive and finite")
     if parsed.pose is not None and not np.all(np.isfinite(parsed.pose)):
         parser.error("--pose must contain finite angles")
+    if parsed.points < 0:
+        parser.error("--points must be nonnegative")
     try:
         normal, u, v = plane_axes(parsed.plane, parsed.normal, parsed.plane_x)
     except ValueError as error:
@@ -189,7 +202,6 @@ def main(args=None):
         # reuse the loader that suppresses the mdh model's import-time file write
         motion = load_motion()
         kinematics = importlib.import_module("m1013.m1013_inverse_kinematics")
-        plan = motion.load_planner(parsed.planner)
         limits, _ = limit_sources(motion)
         rclpy.init(args=ros_args, signal_handler_options=SignalHandlerOptions.NO)
         node = motion.M1013JointInterface(parsed.controller_name)
@@ -204,14 +216,14 @@ def main(args=None):
         )
 
         # plan the entire arc before any positioning command can be issued
-        progress = plan([0.0], [1.0], parsed.duration, parsed.dt)
+        progress = {"q": np.linspace(0.0, 1.0, parsed.points + 2)[:, None]}
         sweep = parsed.sweep if parsed.direction == "ccw" else -parsed.sweep
         poses = circle_poses(
             progress, parsed.center, parsed.radius, u, v,
             parsed.start_angle, sweep, rotation,
         )
         start_target = poses[0]
-        start_q = motion.solve_pose(start_target, current_q)
+        start_q = motion.solve_pose(start_target, current_q, lock_branch=False)
         node.validate_joint_angles(start_q)
         check_pose(kinematics, start_q, start_target)
         at_start = (
@@ -221,26 +233,30 @@ def main(args=None):
         )
         if at_start:
             start_q = current_q.copy()
-        trajectory = motion.cartesian_waypoints(progress, start_q, poses)
+        # retain circle geometry as an independent reference between ik waypoints
+        def intended(s):
+            pose = np.eye(4)
+            pose[:3, :3] = rotation
+            pose[:3, 3] = circle_positions(
+                [s], parsed.center, parsed.radius, u, v, parsed.start_angle, sweep,
+            )[0]
+            return pose
 
-        # verify every joint sample against the intended circle and fixed rotation
-        for index, (q, pose) in enumerate(zip(trajectory["q"], poses)):
-            try:
-                check_pose(kinematics, q, pose)
-            except RuntimeError as error:
-                raise RuntimeError(f"circular sample {index}: {error}") from error
+        trajectory = motion.cartesian_waypoints(start_q, poses, parsed.duration, parsed.dt,
+                                               node, intended, closed=parsed.sweep == 360.0)
         trajectory = validate_circle_motion(motion, node, trajectory, start_q, limits)
 
         # validate the independent joint-space approach before either phase moves
         positioning = None
         if not at_start:
-            positioning = plan(
-                current_q, start_q, parsed.positioning_duration,
+            positioning = motion.interpolate_joints(
+                node, [current_q, start_q], parsed.positioning_duration,
                 min(parsed.dt, 0.02, parsed.positioning_duration / 2.0),
             )
             positioning = validate_circle_motion(motion, node, positioning, current_q, limits)
 
-        print("planner:", parsed.planner)
+        print("planner: degree-five joint interpolation with quintic timing")
+        print("compulsory waypoints:", parsed.points + 2)
         print("center (m):", parsed.center, "radius (m):", parsed.radius)
         print("plane normal:", normal.tolist())
         print("zero-angle axis:", u.tolist(), "positive-angle axis:", v.tolist())

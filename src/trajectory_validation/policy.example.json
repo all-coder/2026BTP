@@ -1,9 +1,11 @@
 {
-  "source": "template only; replace with the source and approval context of your verified analysis thresholds",
+  "source": "template only; replace with verified jerk provenance and calibrated path and singularity criteria",
   "jerk_limits_rad_s3": null,
   "position_error_m": null,
   "orientation_error_rad": null,
   "min_sigma": null,
   "max_condition": null,
-  "jerk_jump_limits_rad_s3": null
+  "jerk_jump_limits_rad_s3": null,
+  "joint_overshoot_rad": null,
+  "max_ik_step_rad": null
 }

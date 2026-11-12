@@ -49,9 +49,9 @@ def begin_run(parsed):
         print(message, flush=True)
 
     run = dict(directory=directory, emit=emit, statuses=[], phases={}, parsed=parsed,
-               metadata=[], context_rows=[], policy={})
+               metadata=[], context_rows=[], policy=dict(parsed.policy))
     emit(f"output directory: {directory}")
-    emit("Analysis is informational: it does not gate or change normal execution. No motion is commanded.")
+    emit("Source-model safety gates run before diagnostics. No motion is commanded.")
     emit(f"planner={parsed.planner}; requested duration={parsed.duration} s; dt={parsed.dt} s; start={parsed.start}; end={parsed.end}")
     emit("Joint state will be read through the existing interface; calculated references are not physical measurements.")
     return run
@@ -79,9 +79,10 @@ def configure_run(run, motion, kinematics, node, measured_q, pose_check):
     run["metadata"].extend([provenance, ASSUMPTIONS, MODEL, REFINEMENT])
     for line in run["metadata"]:
         emit(line)
-    missing = ["jerk_limits_rad_s3", "position_error_m", "orientation_error_rad", "min_sigma", "max_condition"]
-    emit(f"missing required thresholds: {missing}; no explicit jerk-jump rejection policy; jumps remain informational")
-    run["metadata"].append(f"Missing required thresholds: {missing}. No physical thresholds are inferred. Original Cartesian waypoint checks retain check_pose tolerances {pose_check.__defaults__}; these do not define an intermediate-path policy.")
+    missing = [key for key in ("jerk_limits_rad_s3", "position_error_m", "orientation_error_rad",
+                              "min_sigma", "max_condition") if run["policy"].get(key) is None]
+    emit(f"missing required thresholds: {missing}; policy source: {run['policy'].get('source')}")
+    run["metadata"].append(f"Safety policy: {run['policy']}. No physical thresholds are inferred.")
     bounds = np.array(node.joint_limits, dtype=float)
     run["limits"] = [
         ("q", bounds[:, 0], bounds[:, 1], "utils/m1013_joint_interface.py:M1013JointInterface.joint_limits"),
@@ -99,6 +100,8 @@ def configure_run(run, motion, kinematics, node, measured_q, pose_check):
     try:
         model = importlib.import_module("m1013.m1013_mdh")
         run["metrics"], length = sources.geometric_model(kinematics, model, None)
+        if joint_types == ["revolute"] * 6:
+            node.trajectory_geometry = (kinematics, run["metrics"], run["limits"])
         run["metadata"].append(f"Jacobian normalization L={length} m.")
         emit(run["metadata"][-1])
     except Exception as error:
@@ -206,11 +209,12 @@ def analyze_segment(run, name, trajectory, intended, reference_q, description, c
     args.reference_q = np.array(reference_q, copy=True)
     args.cartesian_waypoints = cartesian
     args.waypoint_orientation = None if orientation is None else np.array(orientation, copy=True)
-    if name != "cartesian":
+    if name != "cartesian" or "joint_waypoints" in trajectory:
         args.waypoint_tolerances = (None, None)
     result = analyze(trajectory, intended, run["metrics"], run["limits"], run["policy"], args, emit)
     run["phases"][name] = result
-    result["derivative_label"] = "waypoint finite-difference qd/qdd (rest endpoints assigned)" if name == "cartesian" else "original planner analytic qd/qdd"
+    result["derivative_label"] = "analytic joint spline derivatives with quintic time scaling" if "qddd" in trajectory else "original planner qd/qdd"
+    result["jerk_label"] = "analytic joint spline jerk" if "qddd" in trajectory else "gradient of original qdd (estimate)"
     result["rows"].extend(dict(row) for row in run["context_rows"])
     if requested_start is not None:
         actual = run["kinematics"].forward_kinematics(reference_q)

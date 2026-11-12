@@ -142,7 +142,7 @@ def analyze_plan(analysis, run, parsed, motion, kinematics, node, current_q, pla
     if parsed.start is not None:
         try:
             start_target = motion.target_pose(current_q, parsed.start, None)
-            start_q = motion.solve_pose(start_target, current_q)
+            start_q = motion.solve_pose(start_target, current_q, lock_branch=False)
         except Exception as error:
             analysis.record_failure(run, "positioning", f"requested starting configuration unavailable: {error}")
             analysis.record_failure(run, "cartesian", "required planned starting configuration unavailable")
@@ -155,8 +155,9 @@ def analyze_plan(analysis, run, parsed, motion, kinematics, node, current_q, pla
         )
         if not at_start:
             try:
-                positioning = plan(current_q, start_q, 40.0, min(parsed.dt, 0.02))
-                intended = analysis.positioning_reference(kinematics, parsed.planner, current_q, start_q)
+                positioning = motion.interpolate_joints(node, [current_q, start_q], 5.0,
+                                                       min(parsed.dt, 0.02))
+                intended = positioning["intended"]
                 analysis.analyze_segment(
                     run, "positioning", positioning, intended, current_q,
                     "Calculated 5 s joint-space positioning, dt=min(requested dt,0.02). Orientation is preserved at endpoints only; no positioning move or arrival check occurs.",
@@ -164,19 +165,20 @@ def analyze_plan(analysis, run, parsed, motion, kinematics, node, current_q, pla
             except Exception as error:
                 analysis.record_failure(run, "positioning", error)
         else:
+            start_q = current_q.copy()
+            start_target = initial_pose.copy()
             run["emit"]("positioning omitted by the existing at-start tolerance; no positioning command or arrival check")
     else:
         run["emit"](f"planned starting q (rad): {start_q.tolist()}; same as measured initial configuration")
     try:
         target = motion.target_pose(current_q, parsed.end, None)
-        start_pose = kinematics.forward_kinematics(start_q)
-        cartesian = plan(start_pose[:3, 3], parsed.end, parsed.duration, parsed.dt)
-        trajectory = motion.cartesian_path(plan, start_q, target, parsed.duration, parsed.dt)
-        intended = analysis.cartesian_reference(motion, kinematics, parsed.planner, start_q, target, parsed.duration)
+        trajectory = motion.cartesian_path(plan, start_q, target, parsed.duration, parsed.dt,
+                                          points=parsed.points, node=node)
+        intended = trajectory["intended"]
         analysis.analyze_segment(
             run, "cartesian", trajectory, intended, start_q,
             "Calculated Cartesian line with fixed intended orientation from the measured initial pose. A separately planned starting configuration is hypothetical; no measured arrival is assumed.",
-            cartesian=cartesian, orientation=target[:3, :3],
+            orientation=target[:3, :3],
             requested_start=start_target if parsed.start is not None else None,
         )
     except Exception as error:
@@ -189,7 +191,8 @@ def main(args=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--plan", action="store_true", help="analyze trajectories and save diagnostics without commanding motion")
     parser.add_argument(
-        "--planner", choices=("lspb", "cubic_bspline", "quintic"), default="lspb"
+        "--planner", choices=("lspb", "cubic_bspline", "quintic"), default="quintic",
+        help="legacy selector retained; cartesian trajectories use joint splines with quintic timing",
     )
     parser.add_argument(
         "--start",
@@ -208,16 +211,19 @@ def main(args=None):
     )
     parser.add_argument("--duration", type=float, default=5.0)
     parser.add_argument("--dt", type=float, default=0.02)
+    parser.add_argument("--points", type=int, default=15, help="intermediate cartesian ik waypoints, excluding endpoints")
     parsed, ros_args = parser.parse_known_args(args)
 
     if not np.isfinite(parsed.duration) or parsed.duration <= 0.0:
         parser.error("--duration must be positive and finite")
-    if not np.isfinite(parsed.dt) or not 0.0 < parsed.dt < parsed.duration:
-        parser.error("--dt must be positive, finite, and smaller than --duration")
+    if not np.isfinite(parsed.dt) or parsed.dt <= 0.0:
+        parser.error("--dt must be positive and finite")
     if not np.all(np.isfinite(parsed.end)) or (
         parsed.start is not None and not np.all(np.isfinite(parsed.start))
     ):
         parser.error("cartesian coordinates must be finite")
+    if parsed.points < 0:
+        parser.error("--points must be nonnegative")
 
     node = None
     trace_timer = None
@@ -228,7 +234,7 @@ def main(args=None):
         if parsed.plan:
             from trajectory_validation import analysis
 
-            analysis_run = analysis.begin_run(parsed)
+            analysis_run = analysis.begin_run(argparse.Namespace(**vars(parsed), policy={}))
         # load existing kinematics and controller functionality
         motion = load_motion()
         kinematics = importlib.import_module("m1013.m1013_inverse_kinematics")
@@ -256,7 +262,7 @@ def main(args=None):
         # determine starting point while retaining the initial orientation
         if parsed.start is not None:
             start_target = motion.target_pose(initial_q, parsed.start, None)
-            start_q = motion.solve_pose(start_target, current_q)
+            start_q = motion.solve_pose(start_target, current_q, lock_branch=False)
             check_pose(kinematics, start_q, start_target)
             at_start = (
                 np.linalg.norm(
@@ -265,41 +271,31 @@ def main(args=None):
                 and np.max(np.abs(current_q - start_q)) <= 1e-3
             )
 
-            # move robot to requested starting point using a separate joint move
-            if not at_start:
-                positioning = plan(current_q, start_q, 5.0, min(parsed.dt, 0.02))
-                positioning = validate_motion(motion, node, positioning, current_q)
-                print("positioning at start: 5 s joint-space motion")
-                print("positioning preserves orientation at its endpoints only")
-                motion.execute_trajectory(node, positioning)
+            if at_start:
+                start_q = current_q.copy()
+                start_target = initial_pose.copy()
 
-                # require fresh measured confirmation after successful positioning
-                confirm_configuration(
-                    kinematics, node, start_q, start_target,
-                    "robot did not reach the starting joint configuration",
-                )
-                print("starting configuration confirmed")
-
-        # generate straight-line samples using the existing common time law
+        # validate both phases before sending a positioning command
+        positioning = None
+        if parsed.start is not None and not at_start:
+            positioning = motion.interpolate_joints(node, [current_q, start_q], 5.0,
+                                                   min(parsed.dt, 0.02))
+            positioning = validate_motion(motion, node, positioning, current_q)
         start_pose = kinematics.forward_kinematics(start_q)
         target = motion.target_pose(initial_q, parsed.end, None)
-        cartesian = plan(start_pose[:3, 3], parsed.end, parsed.duration, parsed.dt)
         trajectory = motion.cartesian_path(
-            plan, start_q, target, parsed.duration, parsed.dt
+            plan, start_q, target, parsed.duration, parsed.dt,
+            points=parsed.points, node=node,
         )
-
-        # verify every ik sample against the planned xyz and fixed orientation
-        if not np.array_equal(trajectory["t"], cartesian["t"]):
-            raise RuntimeError("cartesian and joint timestamps differ")
-        expected_pose = target.copy()
-        for index, q in enumerate(trajectory["q"]):
-            expected_pose[:3, 3] = cartesian["q"][index]
-            try:
-                check_pose(kinematics, q, expected_pose)
-            except RuntimeError as error:
-                raise RuntimeError(f"cartesian sample {index}: {error}") from error
-
         trajectory = validate_motion(motion, node, trajectory, start_q)
+
+        # retain separate positioning and fresh measured arrival confirmation
+        if positioning is not None:
+            confirm_configuration(kinematics, node, initial_q, initial_pose,
+                                  "robot configuration changed before positioning")
+            motion.execute_trajectory(node, positioning)
+            confirm_configuration(kinematics, node, start_q, start_target,
+                                  "robot did not reach the starting joint configuration")
 
         # confirm the robot has not moved while preparing the cartesian trajectory
         confirm_configuration(
@@ -308,7 +304,8 @@ def main(args=None):
         )
 
         # execute trajectory through doosan controller and await its terminal result
-        print("planner:", parsed.planner)
+        print("planner: degree-five joint interpolation with quintic timing")
+        print("compulsory waypoints:", parsed.points + 2)
         print("start (m):", start_pose[:3, 3].tolist())
         print("end (m):", parsed.end)
         print("samples:", len(trajectory["t"]))

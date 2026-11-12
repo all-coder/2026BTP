@@ -130,7 +130,7 @@ def nearest_rotation_vector(vector, reference):
 
 
 # solve one full pose with the existing pieper solver
-def solve_pose(target, reference):
+def solve_pose(target, reference, lock_branch=False):
     solution, iterations, converged = solve_pieper(
         target,
         reference,
@@ -139,6 +139,7 @@ def solve_pose(target, reference):
         MDH_VALUES[a3],
         MDH_VALUES[d4],
         MDH_VALUES[d6],
+        lock_branch=lock_branch,
     )
 
     if not converged:
@@ -159,7 +160,7 @@ def target_pose(current_q, position, pose):
 
 
 # generate straight-line poses with the existing orientation interpolation
-def cartesian_path(plan, current_q, target, duration, dt):
+def cartesian_path(plan, current_q, target, duration, dt, points=15, node=None):
     current = forward_kinematics(current_q)
     start_rotation = rotation_to_vector(current[:3, :3])
     goal_rotation = rotation_to_vector(target[:3, :3])
@@ -167,89 +168,82 @@ def cartesian_path(plan, current_q, target, duration, dt):
 
     start = np.concatenate((current[:3, 3], start_rotation))
     goal = np.concatenate((target[:3, 3], goal_rotation))
-    progress = plan([0.0], [1.0], duration, dt)
-    s = np.asarray(progress["q"], dtype=float)[:, 0]
-    samples = start + s[:, None] * (goal - start)
-    samples[0] = start
-    samples[-1] = goal
-    poses = np.repeat(np.eye(4)[None, :, :], len(samples), axis=0)
+    if type(points) is not int or points < 0:
+        raise ValueError("points must be a nonnegative intermediate waypoint count")
 
-    for index, sample in enumerate(samples):
-        poses[index, :3, 3] = sample[:3]
-        poses[index, :3, :3] = vector_to_rotation(sample[3:])
+    # preserve angle-axis orientation interpolation at the compulsory poses
+    def intended(s):
+        sample = start + s * (goal - start)
+        pose = np.eye(4)
+        pose[:3, 3] = sample[:3]
+        pose[:3, :3] = vector_to_rotation(sample[3:])
+        return pose
 
-    return cartesian_waypoints(progress, current_q, poses)
+    poses = np.array([intended(s) for s in np.linspace(0.0, 1.0, points + 2)])
+    return cartesian_waypoints(current_q, poses, duration, dt, node, intended)
 
 
-# map timed cartesian poses to continuous ik and time-based joint derivatives
-def cartesian_waypoints(progress, current_q, poses):
-    t = np.asarray(progress["t"], dtype=float)
-    s = np.asarray(progress["q"], dtype=float)
-    sd = np.asarray(progress["qd"], dtype=float)
-    sdd = np.asarray(progress["qdd"], dtype=float)
+# solve only compulsory poses while preserving the previous ik assembly mode
+def cartesian_waypoints(current_q, poses, duration, dt, node, intended, closed=False):
+    from m1013.m1013_cartesian_line import check_pose
 
-    if not all(np.all(np.isfinite(values)) for values in (t, s, sd, sdd)):
-        raise ValueError("cartesian planner output must contain only finite values.")
-
-    if t.ndim != 1 or len(t) < 3 or np.any(np.diff(t) <= 0.0):
-        raise ValueError(
-            "cartesian differentiation needs at least three strictly increasing time samples."
-        )
-
-    if s.shape != (len(t), 1) or sd.shape != s.shape or sdd.shape != sd.shape:
-        raise ValueError("cartesian progress arrays must match the time samples.")
-
-    if np.any(np.diff(s[:, 0]) < 0.0):
-        raise ValueError("cartesian progress must be nondecreasing.")
-
+    if node is None:
+        raise ValueError("cartesian planning requires a joint interface")
     poses = np.asarray(poses, dtype=float)
-    if poses.shape != (len(t), 4, 4) or not np.all(np.isfinite(poses)):
+    if poses.ndim != 3 or poses.shape[1:] != (4, 4) or len(poses) < 2 or not np.all(np.isfinite(poses)):
         raise ValueError("cartesian poses must be finite arrays of shape (samples, 4, 4).")
-
+    kinematics = importlib.import_module("m1013.m1013_inverse_kinematics")
     reference = np.asarray(current_q, dtype=float)
+    node.validate_joint_angles(reference)
+    check_pose(kinematics, reference, poses[0])
     joint_samples = [reference.copy()]
-
     for index, pose in enumerate(poses[1:], start=1):
         try:
-            reference = solve_pose(pose, reference)
+            solution = solve_pose(pose, reference, lock_branch=True)
+            node.validate_joint_angles(solution)
+            check_pose(kinematics, solution, pose)
         except RuntimeError as error:
-            raise RuntimeError(
-                f"cartesian path ik failed at sample {index}: {error}"
-            ) from error
-
+            raise RuntimeError(f"cartesian waypoint {index}: {error}") from error
+        reference = solution
         joint_samples.append(reference)
-
     joint_samples = np.asarray(joint_samples, dtype=float)
-    joint_velocity = np.gradient(
-        joint_samples,
-        t,
-        axis=0,
-        edge_order=2,
-    )
+    if closed:
+        if np.max(np.abs(joint_samples[-1] - joint_samples[0])) > 1e-6:
+            raise ValueError("full circle does not close on the starting joint configuration")
+        joint_samples[-1] = joint_samples[0]
+        check_pose(kinematics, joint_samples[-1], poses[-1])
+    trajectory = interpolate_joints(node, joint_samples, duration, dt, intended, closed)
+    trajectory["waypoint_poses"] = poses
+    trajectory["ik_branch_locked"] = True
+    return trajectory
 
-    # apply analytical rest velocities before differentiating again
-    for index in (0, -1):
-        if sd[index, 0] == 0.0:
-            joint_velocity[index] = 0.0
 
-    joint_acceleration = np.gradient(
-        joint_velocity,
-        t,
-        axis=0,
-        edge_order=2,
-    )
+# reuse one joint spline and timing law for both paths
+def interpolate_joints(node, joints, duration, dt, intended=None, closed=False):
+    from scipy.interpolate import make_interp_spline
+    from trajectory_planning.quintic import sample_path, time_scaling
 
-    # preserve analytical zero acceleration at rest endpoints
-    for index in (0, -1):
-        if sd[index, 0] == 0.0 and sdd[index, 0] == 0.0:
-            joint_acceleration[index] = 0.0
+    joints = np.asarray(joints, dtype=float)
+    if joints.ndim != 2 or joints.shape[1] != 6 or len(joints) < 2 or not np.all(np.isfinite(joints)):
+        raise ValueError("joint waypoints must have finite shape (n, 6), n >= 2")
+    if not np.isfinite(duration) or duration <= 0.0 or not np.isfinite(dt) or dt <= 0.0:
+        raise ValueError("duration and dt must be positive and finite")
+    parameters = np.linspace(0.0, 1.0, len(joints))
+    boundary = [(2, np.zeros(6)), (3, np.zeros(6))]
+    spline = make_interp_spline(parameters, joints, k=5,
+                                bc_type="periodic" if closed else (boundary, boundary), axis=0)
+    if not np.allclose(spline(parameters), joints, rtol=0.0, atol=1e-10):
+        raise ValueError("joint spline failed compulsory interpolation")
 
-    return {
-        "t": t,
-        "q": joint_samples,
-        "qd": joint_velocity,
-        "qdd": joint_acceleration,
-    }
+    if intended is None:
+        intended = lambda s: forward_kinematics(spline(s))
+    trajectory = sample_path(spline, parameters, duration, dt)
+    trajectory["q"][trajectory["waypoint_indices"]] = joints
+    trajectory["joint_waypoints"] = joints
+    reference = lambda t: intended(float(time_scaling(np.clip(t, 0.0, duration), duration)[0]))
+    trajectory = validate_trajectory(node, trajectory)
+    trajectory["intended"] = reference
+    return trajectory
 
 
 # validate planner output before sending any command
@@ -331,6 +325,7 @@ def validate_trajectory(node, trajectory):
         raise ValueError("trajectory must end with zero joint velocity.")
 
     return {
+        **trajectory,
         "t": t,
         "q": q,
         "qd": qd,
@@ -558,8 +553,8 @@ def main(args=None):
     parser.add_argument(
         "--planner",
         default="lspb",
-        help="trajectory planner filename without .py (lspb, cubic_bspline, quintic); "
-        "default: lspb",
+        help="joint planner filename without .py (lspb, cubic_bspline, quintic); "
+        "default: lspb; cartesian space always uses a joint spline with quintic timing",
     )
 
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -593,6 +588,7 @@ def main(args=None):
     )
     parser.add_argument("--duration", type=float, default=5.0)
     parser.add_argument("--dt", type=float, default=0.02)
+    parser.add_argument("--points", type=int, default=15, help="intermediate cartesian ik waypoints")
     parser.add_argument("--controller-name", default="/dsr_controller2")
     parser.add_argument(
         "--trajectory-action",
@@ -608,6 +604,8 @@ def main(args=None):
 
     if parsed.space == "cartesian" and parsed.position is None:
         parser.error("--space cartesian requires --position")
+    if parsed.points < 0:
+        parser.error("--points must be nonnegative")
 
     # Default rclpy signal handling shuts the context down before cancellation.
     rclpy.init(args=ros_args, signal_handler_options=SignalHandlerOptions.NO)
@@ -641,6 +639,7 @@ def main(args=None):
                     target,
                     parsed.duration,
                     parsed.dt,
+                    points=parsed.points, node=node,
                 )
             else:
                 goal_q = solve_pose(target, current_q)
@@ -653,7 +652,7 @@ def main(args=None):
                 )
 
         trajectory = validate_trajectory(node, trajectory)
-        print("planner:", parsed.planner)
+        print("planner:", "joint spline with quintic timing" if parsed.space == "cartesian" else parsed.planner)
         print("space:", parsed.space)
         print("samples:", len(trajectory["t"]))
         print("duration (s):", trajectory["t"][-1])

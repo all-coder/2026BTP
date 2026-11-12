@@ -136,3 +136,17 @@ PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_circle --execute \
   --duration 40 --dt 0.02 --positioning-duration 30 \
   --controller-name /dsr_controller2 \
   --trajectory-action /dsr_moveit_controller/follow_joint_trajectory
+
+PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_line.py \
+  --start 0.45 0.0 0.7 \
+  --end 0.5 0.1 0.7 \
+  --points 15 --planner quintic \
+  --duration 5.0 --dt 0.02 
+
+PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_circle.py \
+  --execute \
+  --center 0.45 0.0 0.7 --radius 0.05 \
+  --plane xy --sweep 360 --direction ccw \
+  --points 63 --planner quintic \
+  --duration 30.0 --dt 0.02 \
+  --positioning-duration 10.0

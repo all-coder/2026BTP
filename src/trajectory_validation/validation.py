@@ -13,6 +13,164 @@ KEYS = ("q", "qd", "qdd", "qddd")
 UNITS = ("rad", "rad/s", "rad/s^2", "rad/s^3")
 
 
+# express each joint spline span in the existing normalized polynomial format
+def spline_segments(spline):
+    from scipy.interpolate import PPoly
+
+    powers = [PPoly.from_spline((spline.t, spline.c[:, joint], spline.k))
+              for joint in range(6)]
+    for index, (left, right) in enumerate(zip(powers[0].x[:-1], powers[0].x[1:])):
+        if right <= left or left < 0.0 or right > 1.0:
+            continue
+        c = np.zeros((6, 6))
+        for joint, power in enumerate(powers):
+            values = power.c[::-1, index] * (right - left) ** np.arange(6)
+            c[:, joint] = values
+        yield left, right, c
+
+
+# check geometric clearance adaptively without treating samples as a proof
+def check_geometry(c, intended, metrics, kinematics, policy, max_width=0.125):
+    cache = {}
+
+    def evaluate(u):
+        if u not in cache:
+            q = poly.polyval(u, c)
+            actual, target = metrics.pose(q), intended(u)
+            sigma, condition = metrics(q)
+            position = np.linalg.norm(actual[:3, 3] - target[:3, 3])
+            orientation = kinematics.orientation_error(actual[:3, :3], target[:3, :3])
+            values = np.array([position, orientation, sigma, condition])
+            if not np.all(np.isfinite(values)):
+                raise ValueError("nonfinite geometric clearance or jacobian metrics")
+            if position > policy["position_error_m"] or orientation > policy["orientation_error_rad"]:
+                raise ValueError(f"joint interpolation exceeds cartesian tolerances: {position:.6g} m, {orientation:.6g} rad")
+            if sigma < policy["min_sigma"] or condition > policy["max_condition"]:
+                raise ValueError(f"singularity clearance rejected: sigma={sigma:.6g}, condition={condition:.6g}")
+            cache[u] = values
+        return cache[u]
+
+    def subdivide(left, right, depth):
+        middle = (left + right) / 2.0
+        first, mid, last = evaluate(left), evaluate(middle), evaluate(right)
+        curvature = np.abs(mid - (first + last) / 2.0)
+        span = max(max(v for _, v in extrema(c, 1.0, 0, j, left, right)) -
+                   min(v for _, v in extrema(c, 1.0, 0, j, left, right)) for j in range(6))
+        tolerances = np.array([
+            min(1e-5, policy["position_error_m"] * 0.1),
+            min(1e-4, policy["orientation_error_rad"] * 0.1),
+            0.05 * max(1e-12, mid[2] - policy["min_sigma"]),
+            0.05 * max(1e-12, policy["max_condition"] - mid[3]),
+        ])
+        if right - left <= max_width and span <= 0.02 and np.all(curvature <= tolerances):
+            return
+        if depth >= 14:
+            raise ValueError("geometric refinement unresolved; trajectory rejected")
+        subdivide(left, middle, depth + 1)
+        subdivide(middle, right, depth + 1)
+
+    subdivide(0.0, 1.0, 0)
+
+
+# reject position violations and calculate a conservative duration scaling factor
+def check_polynomial(c, duration, limits, policy, position_only=False):
+    factor = 1.0
+    for order, key in enumerate(KEYS):
+        if position_only and order > 0:
+            break
+        bounds = [(lo, hi, source) for name, lo, hi, source in limits if name == key]
+        if order == 3:
+            bound = np.asarray(policy["jerk_limits_rad_s3"])
+            bounds = [(-bound, bound, "sourced jerk policy")]
+        for joint in range(6):
+            values = [value for _, value in extrema(c, duration, order, joint)]
+            if not np.all(np.isfinite(values)):
+                raise ValueError("nonfinite polynomial extrema")
+            for low, high, source in bounds:
+                if order == 0 and (min(values) < low[joint] or max(values) > high[joint]):
+                    raise ValueError(f"joint_{joint + 1} spline position violates {source}")
+                if order > 0:
+                    bound = min(-low[joint], high[joint])
+                    if bound <= 0.0:
+                        raise ValueError(f"nonpositive {key} limit from {source}")
+                    factor = max(factor, (max(abs(v) for v in values) / bound) ** (1.0 / order))
+    return factor
+
+
+# validate the geometric path before duration changes can be considered
+def check_joint_spline(spline, intended, metrics, kinematics, limits, policy):
+    duration = 0.0
+    velocity = np.min([hi for key, lo, hi, source in limits if key == "qd"], axis=0)
+    acceleration = np.min([hi for key, lo, hi, source in limits if key == "qdd"], axis=0)
+    jerk = np.asarray(policy["jerk_limits_rad_s3"])
+    allowance = policy.get("joint_overshoot_rad", 0.0)
+    for left, right, c in spline_segments(spline):
+        width = right - left
+        check_polynomial(c, width, limits, policy, position_only=True)
+        peaks = np.zeros((3, 6))
+        for joint in range(6):
+            extrema_q = extrema(c, 1.0, 0, joint)
+            values = np.array([value for _, value in extrema_q])
+            ends = poly.polyval([0.0, 1.0], c[:, joint])
+            excess = max(0.0, min(ends) - min(values), max(values) - max(ends))
+            variation = np.sum(np.abs(np.diff(values)))
+            if excess > allowance + 1e-10 or variation - abs(ends[1] - ends[0]) > 2.0 * allowance + 1e-10:
+                raise ValueError(f"joint_{joint + 1} spline overshoot or reversal; increase --points or review the path")
+            for order in range(1, 4):
+                peaks[order - 1, joint] = max(abs(v) for _, v in extrema(c, width, order, joint))
+        check_geometry(c, lambda u: intended(left + width * u), metrics, kinematics,
+                       policy, min(0.125, 1.0 / (256.0 * width)))
+
+        # bound products of path derivatives and quintic timing derivatives
+        first, second, third = peaks
+        duration = max(duration, float(np.max(first * 1.875 / velocity)),
+                       float(np.sqrt(np.max((second * 1.875 ** 2 + first * 10.0 / np.sqrt(3.0)) / acceleration))),
+                       float(np.cbrt(np.max((third * 1.875 ** 3 + 3.0 * second * 1.875 * 10.0 / np.sqrt(3.0)
+                                           + first * 60.0) / jerk))))
+    return duration
+
+
+# reconstruct the actual serialized controller intervals and check their extrema
+def check_controller_spline(trajectory, intended, metrics, kinematics, limits, policy):
+    ns = serialized_times(trajectory["t"])
+    if ns[0] != 0 or any(b <= a for a, b in zip(ns[:-1], ns[1:])):
+        raise ValueError("controller timestamps must start at zero and strictly increase")
+    q, qd, qdd = (trajectory[key] for key in ("q", "qd", "qdd"))
+    if np.any(qd[[0, -1]] != 0.0) or np.any(qdd[[0, -1]] != 0.0):
+        raise ValueError("spline trajectory requires rest positions at both boundaries")
+    factor, previous_jerk = 1.0, np.zeros(6)
+    waypoints = trajectory["joint_waypoints"]
+    indices = trajectory["waypoint_indices"]
+    variation = np.zeros((len(waypoints) - 1, 6))
+    allowance = policy.get("joint_overshoot_rad", 0.0)
+    jump_limits = policy.get("jerk_jump_limits_rad_s3")
+    if jump_limits is not None and np.any(np.asarray(jump_limits) <= 0.0):
+        raise ValueError("controller jerk jump bounds must be positive; exact jerk continuity is unsupported")
+    for index, (start, end) in enumerate(zip(ns[:-1], ns[1:])):
+        h = (end - start) * 1e-9
+        c = coefficients(q[index], qd[index], qdd[index], q[index + 1], qd[index + 1], qdd[index + 1], h)
+        factor = max(factor, check_polynomial(c, h, limits, policy))
+        span = int(np.searchsorted(indices, index, side="right") - 1)
+        for joint in range(6):
+            values = np.array([v for _, v in extrema(c, h, 0, joint)])
+            low, high = sorted(waypoints[span:span + 2, joint])
+            if min(values) < low - allowance - 1e-10 or max(values) > high + allowance + 1e-10:
+                raise ValueError(f"joint_{joint + 1} controller overshoot exceeds the compulsory envelope")
+            variation[span, joint] += np.sum(np.abs(np.diff(values)))
+        check_geometry(c, lambda u: intended((start + (end - start) * u) * 1e-9),
+                       metrics, kinematics, policy)
+        left, right = (poly.polyval(u, derivative(c, h, 3)) for u in (0.0, 1.0))
+        if jump_limits is not None:
+            factor = max(factor, float(np.cbrt(np.max(np.abs(left - previous_jerk) /
+                                                     np.asarray(jump_limits)))))
+        previous_jerk = right
+    if jump_limits is not None:
+        factor = max(factor, float(np.cbrt(np.max(np.abs(previous_jerk) / np.asarray(jump_limits)))))
+    if np.any(variation - np.abs(np.diff(waypoints, axis=0)) > 2.0 * allowance + 1e-10):
+        raise ValueError("controller interpolation introduces excessive joint reversals")
+    return factor
+
+
 # preserve every diagnostic and aggregate failure before missing evidence
 def overall(statuses):
     statuses = list(statuses)
@@ -172,14 +330,18 @@ def analyze(trajectory, intended, metrics, limits, policy, args, emit):
             bounded(key, values[index], f"waypoint {index}", t[index])
     if not time_ok:
         return finish()
-    # this estimate is a diagnostic copy and is never sent back to the planner
-    jerk = np.gradient(qdd, t, axis=0, edge_order=2)
+    # retain analytical jerk supplied by the planner for the new joint spline
+    jerk = np.asarray(trajectory["qddd"], dtype=float) if "qddd" in trajectory else np.gradient(qdd, t, axis=0, edge_order=2)
+    if jerk.shape != q.shape:
+        add("structure", "jerk shape", "all samples", "all", "", jerk.shape, q.shape, "", "FAIL")
+        return finish()
+    jerk_label = "analytical jerk" if "qddd" in trajectory else "estimated jerk"
     result["original_jerk"] = jerk
     for index in range(len(t)):
         for joint in np.flatnonzero(~np.isfinite(jerk[index])):
-            add("structure", "finite estimated jerk", f"waypoint {index}", int(joint) + 1,
+            add("structure", f"finite {jerk_label}", f"waypoint {index}", int(joint) + 1,
                 t[index], jerk[index, joint], "finite", "", "FAIL", "rad/s^3")
-        bounded("qddd", jerk[index], f"waypoint jerk estimate {index}", t[index])
+        bounded("qddd", jerk[index], f"waypoint {jerk_label} {index}", t[index])
     velocity_limits = np.min(np.array([hi for key, lo, hi, source in limits if key == "qd"]), axis=0)
     acceleration_limits = np.min(np.array([hi for key, lo, hi, source in limits if key == "qdd"]), axis=0)
     for index, h in enumerate(np.diff(t)):
@@ -196,7 +358,10 @@ def analyze(trajectory, intended, metrics, limits, policy, args, emit):
                   t[index + 1], abs((qd[index + 1, joint] - qd[index, joint]) / h),
                   acceleration_limits[joint], "rad/s^2", "existing derivative-step policy")
     identifiers = trajectory.get("branch_ids")
-    if identifiers is None:
+    if identifiers is None and trajectory.get("ik_branch_locked"):
+        add("ik_branch", "compulsory shoulder, elbow, wrist branch lock", "ik waypoints", "all", "",
+            True, True, "", "PASS", source="pieper_ik.solve(lock_branch=True); interpolated clearance checked separately")
+    elif identifiers is None:
         add("ik_branch", "branch identifiers", "all waypoints", "all", "",
             "Pieper returns solution, iterations, converged; no branch IDs", "unavailable", "",
             "BLOCKED/UNVERIFIED", source="pieper_ik.solve:119-139; distance continuity checked separately")
