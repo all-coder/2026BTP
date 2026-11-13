@@ -90,6 +90,47 @@ def save_graphs(trajectory):
     print(f"trajectory graphs saved to: {directory}")
 
 
+# print planned samples and interval diagnostics without changing trajectory data
+def log_trajectory_diagnostics(trajectory):
+    t = trajectory["t"]
+    q = trajectory["q"]
+    qd = trajectory["qd"]
+    qdd = trajectory["qdd"]
+    intervals = np.diff(t)
+    joint_steps = np.degrees(np.diff(q, axis=0))
+    jerk = np.degrees(np.diff(qdd, axis=0) / intervals[:, None])
+
+    print("\n========== PLANNED TRAJECTORY DIAGNOSTICS ==========")
+    print("Joint order: [joint_1, joint_2, joint_3, joint_4, joint_5, joint_6]")
+    print("Sample indices are zero-based; estimated jerk uses the previous interval.")
+    print("Estimated jerk = (qdd[i] - qdd[i-1]) / (t[i] - t[i-1]).")
+    for index in range(max(0, len(t) - 20), len(t)):
+        print(f"\nSample {index} | time: {t[index]:.9f} s")
+        print("  Positions (deg):", np.degrees(q[index]).tolist())
+        print("  Velocities (deg/s):", np.degrees(qd[index]).tolist())
+        print("  Accelerations (deg/s²):", np.degrees(qdd[index]).tolist())
+        if index == 0:
+            print("  Estimated jerk / position difference / time difference: N/A (no previous sample)")
+        else:
+            print("  Estimated jerk (deg/s³):", jerk[index - 1].tolist())
+            print("  Position difference from previous (deg):", joint_steps[index - 1].tolist())
+            print("  Time difference from previous (s):", intervals[index - 1])
+
+    print(f"\nEND-OF-TRAJECTORY SUMMARY (tail: {min(20, len(intervals))} intervals)")
+    print("  Maximum absolute joint-position step, entire trajectory (deg):",
+          np.max(np.abs(joint_steps)))
+    print("  Maximum absolute joint-position step, final 20 intervals (deg):",
+          np.max(np.abs(joint_steps[-20:])))
+    print("  Final two samples, q[-1] - q[-2] (deg):", joint_steps[-1].tolist())
+    print("  Final velocities (deg/s):", np.degrees(qd[-1]).tolist())
+    print("  Final accelerations (deg/s²):", np.degrees(qdd[-1]).tolist())
+    print("  Final generated q - final IK waypoint (deg):",
+          np.degrees(q[-1] - trajectory["joint_waypoints"][-1]).tolist())
+    print("  Maximum absolute estimated jerk, final 20 intervals (deg/s³):",
+          np.max(np.abs(jerk[-20:])))
+    print("====================================================\n", flush=True)
+
+
 # verify the existing ik solution or a measured end-effector pose
 def check_pose(
     kinematics, q, target, position_tolerance=1e-6, rotation_tolerance=1e-6
@@ -220,6 +261,7 @@ def analyze_plan(analysis, run, parsed, motion, kinematics, node, current_q, pla
         target = motion.target_pose(current_q, parsed.end, None)
         trajectory = motion.cartesian_path(plan, start_q, target, parsed.duration, parsed.dt,
                                           points=parsed.points, node=node)
+        log_trajectory_diagnostics(trajectory)
         if parsed.graph:
             save_graphs(trajectory)
         intended = trajectory["intended"]
@@ -347,6 +389,7 @@ def main(args=None):
             points=parsed.points, node=node,
         )
         trajectory = validate_motion(motion, node, trajectory, start_q)
+        log_trajectory_diagnostics(trajectory)
         if parsed.graph:
             save_graphs(trajectory)
 

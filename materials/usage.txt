@@ -151,12 +151,15 @@ PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_circle.py \
   --duration 30.0 --dt 0.02 \
   --positioning-duration 10.0
 
+
+
 ## for running 3d circular trajectory generation
 python3 utils/joint_controller.py --target 20 20 20 20 20 20 --duration 5
 PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_circle.py   --execute   --center 0.45 0.0 0.7   --radius 0.1 --plane xy --sweep 360 --direction ccw   --points 63 --planner quintic   --duration 15 --dt 0.02   --positioning-g-duration 10.0
 
-
 ## to run helical trajectory
+python3 utils/joint_controller.py --target 20 20 20 20 20 20 --duration 20
+
 PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_helix.py \
   --execute \
   --center 0.45 0.0 0.70 \
@@ -167,6 +170,79 @@ PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_helix.py \
   --direction ccw \
   --points 127 \
   --planner quintic \
-  --duration 30.0 \
+  --duration 60 \
   --dt 0.02 \
-  --positioning-duration 10.0
+  --positioning-duration 25
+
+
+  # 1. Full circle — XY plane (360° CCW)
+PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_circle.py \
+  --execute --center 0.45 0.0 0.7 --radius 0.05 \
+  --plane xy --sweep 360 --direction ccw \
+  --duration 30 --points 63
+
+
+# 2. Full circle — XZ plane (360° CCW)
+PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_circle.py \
+  --execute --center 0.45 0.0 0.7 --radius 0.05 \
+  --plane xz --sweep 360 --direction ccw \
+  --duration 30 --points 63
+
+
+# 3. Full circle — YZ plane (360° CW)
+PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_circle.py \
+  --execute --center 0.45 0.0 0.7 --radius 0.05 \
+  --plane yz --sweep 360 --direction cw \
+  --duration 30 --points 63
+
+
+# 4. Semicircle — XY plane (180° CCW)
+PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_circle.py \
+  --execute --center 0.45 0.0 0.7 --radius 0.05 \
+  --plane xy --sweep 180 --direction ccw \
+  --duration 15 --points 40
+
+
+# 5. Quarter circle — XZ plane (90° CW)
+PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_circle.py \
+  --execute --center 0.45 0.0 0.7 --radius 0.05 \
+  --plane xz --sweep 90 --direction cw \
+  --duration 10 --points 30
+
+
+# 6. Three-quarter circle — YZ plane (270° CCW)
+PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_circle.py \
+  --execute --center 0.45 0.0 0.7 --radius 0.05 \
+  --plane yz --sweep 270 --direction ccw \
+  --duration 25 --points 50
+
+
+# 7. Tilted full circle — Arbitrary 3D plane
+PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_circle.py \
+  --execute --center 0.45 0.0 0.7 --radius 0.05 \
+  --normal 1 1 1 --plane-x 1 -1 0 \
+  --sweep 360 --direction ccw \
+  --duration 30 --points 63
+
+
+# 8. Tilted semicircle — Arbitrary 3D plane
+PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_circle.py \
+  --execute --center 0.45 0.0 0.7 --radius 0.05 \
+  --normal 1 1 0 --plane-x 0 0 1 \
+  --sweep 180 --direction cw \
+  --duration 15 --points 40
+
+
+# 9. Full circle — Centered at current end-effector position
+PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_circle.py \
+  --execute --radius 0.05 \
+  --plane xy --sweep 360 --direction ccw \
+  --duration 30 --points 63
+
+
+# 10. Arc — XY plane (120° CCW, starting at 90°)
+PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_circle.py \
+  --execute --center 0.45 0.0 0.7 --radius 0.05 \
+  --plane xy --start-angle 90 \
+  --sweep 120 --direction ccw \
+  --duration 15 --points 40
