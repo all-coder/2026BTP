@@ -49,6 +49,51 @@ def load_motion():
     return importlib.import_module("m1013.m1013_trajectory")
 
 
+# save only the custom Cartesian samples; positioning is controller-generated
+def save_graphs(trajectory):
+    from pathlib import Path
+
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    t = trajectory["t"]
+    jerk = np.gradient(trajectory["qdd"], t, axis=0, edge_order=2)
+    root = Path(__file__).resolve().parents[2] / "output"
+    root.mkdir(exist_ok=True)
+    while True:
+        directory = root / time.strftime("%Y-%m-%d_%H-%M-%S")
+        try:
+            directory.mkdir()
+            break
+        except FileExistsError:
+            # Wait for a free local timestamp without overwriting an earlier run.
+            time.sleep(0.05)
+
+    colors = ("red", "blue", "green", "orange", "purple", "brown")
+    for filename, values, label, units in (
+        ("joint_position.png", trajectory["q"], "Position", "rad"),
+        ("joint_velocity.png", trajectory["qd"], "Velocity", "rad/s"),
+        ("joint_acceleration.png", trajectory["qdd"], "Acceleration", "rad/s²"),
+        ("joint_jerk.png", jerk, "Jerk", "rad/s³"),
+    ):
+        fig, ax = plt.subplots(figsize=(10, 6))
+        try:
+            for joint, color in enumerate(colors):
+                ax.plot(t, values[:, joint], color=color, label=f"Joint {joint + 1}")
+            ax.set_title(f"Cartesian trajectory: joint {label.lower()}")
+            ax.set_xlabel("Time (s)")
+            ax.set_ylabel(f"{label} ({units})")
+            ax.legend(ncol=3)
+            ax.grid(True, alpha=0.3)
+            fig.tight_layout()
+            fig.savefig(directory / filename, dpi=160)
+        finally:
+            plt.close(fig)
+    print(f"trajectory graphs saved to: {directory}")
+
+
 # preserve the circle's right-handed plane and custom radial-axis conventions
 def plane_axes(plane, normal=None, plane_x=None):
     defaults = {
@@ -102,6 +147,10 @@ def main(args=None):
     mode.add_argument(
         "--execute", action="store_true",
         help="execute positioning and helical motion on the connected robot",
+    )
+    parser.add_argument(
+        "--graph", action="store_true",
+        help="save four Cartesian joint graphs under output/<local timestamp>",
     )
     parser.add_argument(
         "--center", nargs=3, type=float, metavar=("X", "Y", "Z"),
@@ -278,6 +327,8 @@ def main(args=None):
             closed=False, phase="helical", lock_branch=False,
         )
         motion.trajectory_message(node, trajectory)
+        if parsed.graph:
+            save_graphs(trajectory)
         logger.info("planning and configured joint-limit validation completed")
         print("planner: degree-five joint interpolation with quintic timing")
         print(f"--planner {parsed.planner}: retained compatibility selector")

@@ -45,6 +45,51 @@ def load_motion():
     return importlib.import_module("m1013.m1013_trajectory")
 
 
+# save only the custom Cartesian samples; positioning is controller-generated
+def save_graphs(trajectory):
+    from pathlib import Path
+
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    t = trajectory["t"]
+    jerk = np.gradient(trajectory["qdd"], t, axis=0, edge_order=2)
+    root = Path(__file__).resolve().parents[2] / "output"
+    root.mkdir(exist_ok=True)
+    while True:
+        directory = root / time.strftime("%Y-%m-%d_%H-%M-%S")
+        try:
+            directory.mkdir()
+            break
+        except FileExistsError:
+            # Wait for a free local timestamp without overwriting an earlier run.
+            time.sleep(0.05)
+
+    colors = ("red", "blue", "green", "orange", "purple", "brown")
+    for filename, values, label, units in (
+        ("joint_position.png", trajectory["q"], "Position", "rad"),
+        ("joint_velocity.png", trajectory["qd"], "Velocity", "rad/s"),
+        ("joint_acceleration.png", trajectory["qdd"], "Acceleration", "rad/s²"),
+        ("joint_jerk.png", jerk, "Jerk", "rad/s³"),
+    ):
+        fig, ax = plt.subplots(figsize=(10, 6))
+        try:
+            for joint, color in enumerate(colors):
+                ax.plot(t, values[:, joint], color=color, label=f"Joint {joint + 1}")
+            ax.set_title(f"Cartesian trajectory: joint {label.lower()}")
+            ax.set_xlabel("Time (s)")
+            ax.set_ylabel(f"{label} ({units})")
+            ax.legend(ncol=3)
+            ax.grid(True, alpha=0.3)
+            fig.tight_layout()
+            fig.savefig(directory / filename, dpi=160)
+        finally:
+            plt.close(fig)
+    print(f"trajectory graphs saved to: {directory}")
+
+
 # verify the existing ik solution or a measured end-effector pose
 def check_pose(
     kinematics, q, target, position_tolerance=1e-6, rotation_tolerance=1e-6
@@ -175,6 +220,8 @@ def analyze_plan(analysis, run, parsed, motion, kinematics, node, current_q, pla
         target = motion.target_pose(current_q, parsed.end, None)
         trajectory = motion.cartesian_path(plan, start_q, target, parsed.duration, parsed.dt,
                                           points=parsed.points, node=node)
+        if parsed.graph:
+            save_graphs(trajectory)
         intended = trajectory["intended"]
         analysis.analyze_segment(
             run, "cartesian", trajectory, intended, start_q,
@@ -191,6 +238,10 @@ def main(args=None):
     # parse command line arguments
     parser = argparse.ArgumentParser()
     parser.add_argument("--plan", action="store_true", help="analyze trajectories and save diagnostics without commanding motion")
+    parser.add_argument(
+        "--graph", action="store_true",
+        help="save four Cartesian joint graphs under output/<local timestamp>",
+    )
     parser.add_argument(
         "--planner", choices=("lspb", "cubic_bspline", "quintic"), default="quintic",
         help="legacy selector retained; cartesian trajectories use joint splines with quintic timing",
@@ -296,6 +347,8 @@ def main(args=None):
             points=parsed.points, node=node,
         )
         trajectory = validate_motion(motion, node, trajectory, start_q)
+        if parsed.graph:
+            save_graphs(trajectory)
 
         # retain separate positioning and fresh measured arrival confirmation
         if parsed.start is not None and not at_start:

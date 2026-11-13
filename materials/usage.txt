@@ -155,6 +155,8 @@ PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_circle.py \
 python3 utils/joint_controller.py --target 20 20 20 20 20 20 --duration 5
 PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_circle.py   --execute   --center 0.45 0.0 0.7   --radius 0.1 --plane xy --sweep 360 --direction ccw   --points 63 --planner quintic   --duration 15 --dt 0.02   --positioning-g-duration 10.0
 
+
+## to run helical trajectory
 PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_helix.py \
   --execute \
   --center 0.45 0.0 0.70 \
