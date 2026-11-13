@@ -15,9 +15,11 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.signals import SignalHandlerOptions
 from rclpy.time import Time
 from tf2_ros import Buffer, TransformException, TransformListener
+from trajectory_msgs.msg import JointTrajectory
 from visualization_msgs.msg import Marker
 
 from utils.config import CONFIG
+from utils.joint_controller import JointController
 
 
 # reuse the mdh model without rewriting its generated documentation
@@ -156,16 +158,13 @@ def analyze_plan(analysis, run, parsed, motion, kinematics, node, current_q, pla
             and np.max(np.abs(current_q - start_q)) <= 1e-3
         )
         if not at_start:
-            try:
-                positioning = motion.interpolate_joints(node, [current_q, start_q], 5.0,
-                                                       min(parsed.dt, 0.02))
-                intended = positioning["intended"]
-                analysis.analyze_segment(
-                    run, "positioning", positioning, intended, current_q,
-                    "Calculated 5 s joint-space positioning, dt=min(requested dt,0.02). Orientation is preserved at endpoints only; no positioning move or arrival check occurs.",
-                )
-            except Exception as error:
-                analysis.record_failure(run, "positioning", error)
+            description = (
+                "Positioning: single joint target on /dsr_moveit_controller/joint_trajectory, "
+                "duration 5 s; interpolation belongs to the controller. "
+                "No positioning trajectory calculated, motion commanded, or arrival assumed."
+            )
+            run["emit"](description)
+            run["metadata"].append(description)
         else:
             start_q = current_q.copy()
             start_target = initial_pose.copy()
@@ -244,6 +243,18 @@ def main(args=None):
         rclpy.init(args=ros_args, signal_handler_options=SignalHandlerOptions.NO)
         node = motion.M1013JointInterface()
         node.destroy_publisher(node.command_publisher)
+        if not parsed.plan:
+            node.publisher = node.create_publisher(
+                JointTrajectory, "/dsr_moveit_controller/joint_trajectory", 10
+            )
+            trace_publisher = node.create_publisher(
+                Marker, "/ee_trace",
+                QoSProfile(
+                    depth=1,
+                    reliability=ReliabilityPolicy.RELIABLE,
+                    durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                ),
+            )
 
         # receive measured transforms through the existing callback loop
         tf_buffer = Buffer(node=node)
@@ -277,12 +288,7 @@ def main(args=None):
                 start_q = current_q.copy()
                 start_target = initial_pose.copy()
 
-        # validate both phases before sending a positioning command
-        positioning = None
-        if parsed.start is not None and not at_start:
-            positioning = motion.interpolate_joints(node, [current_q, start_q], 5.0,
-                                                   min(parsed.dt, 0.02))
-            positioning = validate_motion(motion, node, positioning, current_q)
+        # validate the cartesian phase before sending a positioning command
         start_pose = kinematics.forward_kinematics(start_q)
         target = motion.target_pose(initial_q, parsed.end, None)
         trajectory = motion.cartesian_path(
@@ -292,10 +298,11 @@ def main(args=None):
         trajectory = validate_motion(motion, node, trajectory, start_q)
 
         # retain separate positioning and fresh measured arrival confirmation
-        if positioning is not None:
+        if parsed.start is not None and not at_start:
             confirm_configuration(kinematics, node, initial_q, initial_pose,
                                   "robot configuration changed before positioning")
-            motion.execute_trajectory(node, positioning)
+            JointController.move_robot(node, start_q, 5.0)
+            JointController.wait_for_motion(node, 5.5)
             confirm_configuration(kinematics, node, start_q, start_target,
                                   "robot did not reach the starting joint configuration")
 
@@ -314,14 +321,6 @@ def main(args=None):
         print("straight-line duration (s):", trajectory["t"][-1])
 
         # configure the red line marker
-        trace_publisher = node.create_publisher(
-            Marker, "/ee_trace",
-            QoSProfile(
-                depth=1,
-                reliability=ReliabilityPolicy.RELIABLE,
-                durability=DurabilityPolicy.TRANSIENT_LOCAL,
-            ),
-        )
         trace = Marker()
         trace.header.frame_id = CONFIG["frames"]["base"]
         trace.ns = "ee_trace"
@@ -336,26 +335,47 @@ def main(args=None):
         trace.lifetime = Duration().to_msg()
         last_trace_stamp = None
         minimum_trace_stamp = 0
+        trace_break = False
+        # Conservative speed bound from the existing link lengths and joint limits.
+        trace_speed_limit = sum(
+            abs(CONFIG["mdh"]["parameters"][name])
+            for name in ("d2", "a3", "d4", "d6")
+        ) * np.sum(np.minimum(
+            motion.MOVEIT_VELOCITY_LIMITS, CONFIG["ros2_control"]["velocity"]
+        ))
 
         # record fresh measured positions without blocking motion callbacks
         def record_trace():
-            nonlocal last_trace_stamp
+            nonlocal last_trace_stamp, trace_break
             try:
                 transform = tf_buffer.lookup_transform(
                     CONFIG["frames"]["base"], CONFIG["frames"]["end_effector"], Time()
                 )
                 stamp = Time.from_msg(transform.header.stamp).nanoseconds
                 age = node.get_clock().now().nanoseconds - stamp
-                if (
-                    stamp < minimum_trace_stamp
-                    or not 0 <= age <= 500_000_000
-                    or (last_trace_stamp is not None and stamp <= last_trace_stamp)
+                if not 0 <= age <= 500_000_000 or (
+                    last_trace_stamp is not None and stamp < last_trace_stamp
                 ):
+                    trace_break = True
+                    return False
+                if stamp < minimum_trace_stamp or stamp == last_trace_stamp:
                     return False
                 position = transform.transform.translation
                 if not np.all(np.isfinite([position.x, position.y, position.z])):
+                    trace_break = True
                     return False
                 point = Point(x=position.x, y=position.y, z=position.z)
+                if trace.points:
+                    interval = (stamp - last_trace_stamp) * 1e-9
+                    previous = trace.points[-1]
+                    distance = np.linalg.norm([
+                        point.x - previous.x, point.y - previous.y, point.z - previous.z
+                    ])
+                    if trace_break or interval > 0.5 or distance > trace_speed_limit * interval:
+                        # Keep earlier measured strips, but never bridge a feedback gap.
+                        trace.id += 1
+                        trace.points = []
+                trace_break = False
                 last_trace_stamp = stamp
                 if not trace.points or trace.points[-1] != point:
                     trace.points.append(point)
@@ -363,8 +383,10 @@ def main(args=None):
                     trace_publisher.publish(trace)
                 return True
             except TransformException:
+                trace_break = True
                 return False
             except Exception as error:
+                trace_break = True
                 node.get_logger().warning(
                     f"end-effector trace unavailable: {error}", throttle_duration_sec=5.0
                 )
@@ -381,9 +403,10 @@ def main(args=None):
                 rclpy.spin_once(node, timeout_sec=0.02)
 
         # clear the previous trace after initial positioning has finished
-        trace.action = Marker.DELETE
+        trace.action = Marker.DELETEALL
         try:
             trace_publisher.publish(trace)
+            trace_publisher.wait_for_all_acked(Duration(seconds=0.2))
         except Exception as error:
             node.get_logger().warning(f"could not clear end-effector trace: {error}")
         trace.action = Marker.ADD
@@ -394,6 +417,12 @@ def main(args=None):
 
         motion.execute_trajectory(node, trajectory)
 
+        # Keep recording through the existing measured endpoint/settling check.
+        confirm_configuration(
+            kinematics, node, trajectory["q"][-1], target,
+            "robot did not reach the final joint configuration",
+        )
+
         # capture the final measured position and retain the completed marker
         trace_timer.cancel()
         capture_trace_position()
@@ -403,11 +432,6 @@ def main(args=None):
         except Exception as error:
             node.get_logger().warning(f"could not finish end-effector trace: {error}")
 
-        # confirm the measured endpoint after the controller reports success
-        confirm_configuration(
-            kinematics, node, trajectory["q"][-1], target,
-            "robot did not reach the final joint configuration",
-        )
         print("motion complete: controller success and measured endpoint confirmed")
 
     except KeyboardInterrupt:
