@@ -525,7 +525,7 @@ PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_helix.py \
   --positioning-duration 25
 ```
 
-### Visualisation and feedback analysis
+<!-- ### Visualisation and feedback analysis
 
 During Cartesian execution, view the red feedback-derived TF trace in RViz:
 
@@ -559,7 +559,7 @@ python3 utils/plot_trajectory_verification.py \
 
 `plot_trajectory_verification.py` writes `metrics_summary.csv` and `plots/`. Joint and timing plots use saved CSVs. Cartesian comparisons additionally use MoveIt’s `/compute_fk` service and save `cartesian_fk_tracking.csv`; actual XYZ is FK of controller-reported joints. The positional argument is the saved experiment directory.
 
-`visual_point_grid.py` provides a clickable RViz coordinate grid and publishes selections on `/ik_grid/selected_point`. It has no execution example in `usage.txt`.
+`visual_point_grid.py` provides a clickable RViz coordinate grid and publishes selections on `/ik_grid/selected_point`. It has no execution example in `usage.txt`. -->
 
 ## Implementation Overview
 
@@ -575,7 +575,7 @@ python3 utils/plot_trajectory_verification.py \
 | `m1013/m1013_ros_throughput.py`, `utils/plot_trajectory_verification.py` | Feedback capture, timing statistics, tracking comparisons, and plots. |
 
 The included `src/doosan-robot2/` supplies bringup/emulator management (`dsr_bringup2`), DRFL and ROS interfaces (`dsr_common2`, `dsr_msgs2`), hardware/controllers (`dsr_hardware2`, `dsr_controller2`), robot and simulator assets (`dsr_description2`, `dsr_gazebo2`), and MoveIt configurations (`dsr_moveit2`).
-
+<!-- 
 ## Configuration
 
 | Location | Settings |
@@ -587,12 +587,10 @@ The included `src/doosan-robot2/` supplies bringup/emulator management (`dsr_bri
 
 `utils/config.py` loads `src/config.yaml` relative to its own location. Defaults are `joint_1` through `joint_6`, frames `base_link` and `link_6`, feedback `/joint_states`, and Doosan controller `/dsr_controller2`. Joint targets use `/dsr_moveit_controller/joint_trajectory`; trajectory execution defaults to `/dsr_moveit_controller/follow_joint_trajectory`.
 
-Identification’s `--equations-file` defaults to `/home/niranjanm/main/btp/2026BTP/materials/m1013_mdh_parameter_identification_equations.md`. Shared Python configuration and vendor MoveIt/controller configuration are separate files.
+Identification’s `--equations-file` defaults to `/home/niranjanm/main/btp/2026BTP/materials/m1013_mdh_parameter_identification_equations.md`. Shared Python configuration and vendor MoveIt/controller configuration are separate files. -->
 
 ## References and Licence
 
 - [Doosan ROS 2 source and documentation](src/doosan-robot2/README.md).
-- [Doosan manuals](materials/manuals), [Craig: Introduction to Robotics](materials/textbooks/introduction_to_robotics.pdf), and [Lynch and Park: Modern Robotics](materials/textbooks/MR.pdf).
-- [Project derivations](materials/notes), [research references](literature), and [demonstration recordings](materials/screencasts).
 
 Project code is distributed under [Apache License 2.0](LICENSE). Third-party code and reference materials retain their respective licences.
