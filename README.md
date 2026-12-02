@@ -1,5 +1,12 @@
 # Robot Programming and Control
 
+### Team Contributions
+
+The implementations of the other project team members are available in their respective branches:
+
+- [D J Shivani](https://github.com/all-coder/2026BTP/tree/Shivani)
+- [Tanvi Velmala](https://github.com/all-coder/2026BTP/tree/tvelmala)
+
 ## Project Overview
 
 Python tools for kinematic modelling, MDH parameter identification, joint control, and trajectory generation for the six-axis Doosan M1013. The project uses the included Doosan ROS 2 Jazzy stack for virtual-controller operation, RViz, Gazebo, and physical-robot communication.
