@@ -1,48 +1,45 @@
-# 2026BTP: Doosan M1013 Robotics
+# Robot Programming and Control
 
-## Project overview
+## Project Overview
 
-An academic robotics workspace for modelling, inverse kinematics, trajectory generation, and ROS 2 execution on the six-axis Doosan M1013. The project combines Python implementations with the included Doosan ROS 2 Jazzy stack, supporting a virtual controller, RViz, Gazebo integration, and connection to a physical robot.
+Python tools for kinematic modelling, MDH parameter identification, joint control, and trajectory generation for the six-axis Doosan M1013. The project uses the included Doosan ROS 2 Jazzy stack for virtual-controller operation, RViz, Gazebo, and physical-robot communication.
 
-The instructions below are based on [materials/commands.txt](materials/commands.txt), cross-checked against the local source and configuration. Additional examples come from [materials/usage.txt](materials/usage.txt) and the included [Doosan README](src/doosan-robot2/README.md). This documentation was reviewed statically; installation, execution, reachability, and hardware behaviour were not tested during this update.
+## Implemented Features
 
-## Implemented features
+- Symbolic forward kinematics using Craig’s modified Denavit–Hartenberg (MDH) convention.
+- Least-squares identification of five geometric parameters from joint states and TF positions.
+- Position-only Jacobian IK and full-pose analytical Pieper IK.
+- LSPB, cubic B-spline, and quintic joint trajectories; Cartesian lines, circles, arcs, and helices.
+- RViz end-effector traces and an interactive coordinate grid.
+- ROS joint-feedback recording, reception-rate analysis, and desired/actual trajectory comparison.
 
-- Symbolic forward kinematics using Craig's modified Denavit–Hartenberg (MDH) convention, and least-squares identification of five geometric parameters from joint states and TF positions.
-- Position-only numerical Jacobian IK and full-pose analytical Pieper IK.
-- Robot-independent LSPB, cubic B-spline, and quintic joint trajectory planners.
-- Cartesian line, circular arc, and helix waypoint generation with joint interpolation, configured joint-limit checks, and ROS execution.
-- Feedback-derived end-effector traces in RViz, an interactive coordinate grid, and optional joint graphs.
-- Passive ROS joint-feedback recording, helix trajectory-feedback capture, and saved-data comparison plots and metrics.
+## Repository Structure
 
-Custom Cartesian generation does not include collision checking. Interpolating joint configurations at Cartesian waypoints does not guarantee an exact Cartesian path or constant orientation between those waypoints.
-
-## Repository structure
-
-This condensed tree contains tracked, non-ignored project files and directories. Documentation and media collections are collapsed; build products, recordings, caches, and temporary directories are omitted.
+Condensed tree of tracked, non-ignored paths; reference collections and validation internals are collapsed.
 
 ```text
 2026BTP/
 ├── LICENSE
 ├── README.md
-├── literature/                         # Robotics and research references
+├── literature/                         # Research papers and robotics references
 ├── materials/
-│   ├── assets/                        # Model illustrations and generation script
-│   ├── commands.txt                   # Primary environment and command reference
-│   ├── manuals/                       # Doosan robot and programming manuals
-│   ├── notes/                         # Kinematics, dynamics, and trajectory notes
-│   ├── presentation/                  # Thesis presentation PDF
-│   ├── screencasts/                    # Recorded demonstrations
-│   ├── textbooks/                     # Robotics textbooks
-│   └── usage.txt                      # Additional, partly historical examples
+│   ├── assets/                        # Model illustrations and MDH frame generator
+│   ├── commands.txt
+│   ├── m1013_mdh.md
+│   ├── manuals/
+│   ├── notes/
+│   ├── presentation/
+│   ├── screencasts/
+│   ├── textbooks/
+│   └── usage.txt
 ├── scripts/
-│   ├── cbuild.bash                    # Colcon build helper
-│   ├── init.bash                      # ROS/workspace environment helper
-│   ├── start_gazebo.bash              # Virtual controller and Gazebo launch
-│   ├── start_rviz.bash                # Virtual MoveIt/RViz launch
-│   └── start_rviz_real.bash           # Physical robot MoveIt/RViz launch
+│   ├── cbuild.bash
+│   ├── init.bash
+│   ├── start_gazebo.bash
+│   ├── start_rviz.bash
+│   └── start_rviz_real.bash
 └── src/
-    ├── config.yaml                    # Shared M1013 parameters and endpoints
+    ├── config.yaml
     ├── inverse_kinematics/
     │   ├── jacobian_ik.py
     │   └── pieper_ik.py
@@ -59,14 +56,7 @@ This condensed tree contains tracked, non-ignored project files and directories.
     │   ├── cubic_bspline.py
     │   ├── lspb.py
     │   └── quintic.py
-    ├── trajectory_validation/
-    │   ├── README.md
-    │   ├── analysis.py
-    │   ├── outputs.py
-    │   ├── policy.example.json
-    │   ├── polynomials.py
-    │   ├── sources.py
-    │   └── validation.py
+    ├── trajectory_validation/          # Analysis, limits, polynomials, plots, policy template
     └── utils/
         ├── config.py
         ├── joint_controller.py
@@ -76,83 +66,30 @@ This condensed tree contains tracked, non-ignored project files and directories.
         └── visual_point_grid.py
 ```
 
-The local ignore rules also match the tracked Doosan source tree and the reference gitlinks under `repos/`; they are excluded from the tree above. The required Doosan dependency is described in the implementation overview below.
+## Prerequisites and Dependencies
 
-## Prerequisites and dependencies
+- Ubuntu with ROS 2 Jazzy at `/opt/ros/jazzy`, Python 3, colcon, CMake, and a C++ compiler.
+- MoveIt 2, ros2_control/controllers, RViz, TF2, ROS message/service packages, and interactive markers.
+- NumPy, SymPy, SciPy, Matplotlib, and PyYAML for the Python tools.
+- Docker Engine and the Doosan emulator for virtual-controller operation; `ros_gz` and `gz_ros2_control` for Gazebo.
+- For physical operation, an M1013 controller and the network configuration used by the launch script.
 
-- Ubuntu Linux with ROS 2 **Jazzy Desktop**, Bash, Python 3 compatible with that ROS installation, `colcon`, `rosdep`, CMake, and a C++17-capable compiler. The source assumes ROS is installed at `/opt/ros/jazzy`.
-- ROS packages for MoveIt 2, ros2_control/controllers, TF, RViz, and the message/service types used below. Use the dependency installation step rather than building the vendor packages in isolation.
-- Python libraries: **NumPy**, **SymPy**, **SciPy**, **Matplotlib**, and **PyYAML**. SciPy supplies the degree-five Cartesian joint interpolation; ROS Python modules such as `rclpy`, `tf2_ros`, and `interactive_markers` must be available in the same interpreter.
-- **CycloneDDS**, matching the middleware selected in the repository scripts.
-- **Docker Engine** for virtual-controller operation. The included installer selects `doosanrobot/dsr_emulator:3.0.1`; the launcher requests four CPU cores per emulator.
-- For Gazebo: `ros_gz` and `gz_ros2_control`, as used by the included launches.
-- For physical execution: an M1013 controller, a configured network connection, and a build matching the controller generation. The vendor documentation requires controller version 2.12 or later for MoveIt.
+## Installation and Environment Setup
 
-The project Python scripts have no separate package manifest or pinned dependency file; they run from the source tree using `PYTHONPATH`. The vendor SDK includes Jazzy libraries for `x86_64` and `arm64`; this alone does not establish emulator compatibility on every host.
+Run shell helpers from the repository root. They source the workspace overlay at `~/main/btp/2026BTP/install/setup.bash`.
 
-## Installation and environment setup
+### Docker and virtual emulator
 
-### 1. Select the workspace
-
-Use the existing checkout, or obtain it from the project remote:
-
-```bash
-git clone https://github.com/all-coder/2026BTP.git
-cd 2026BTP
-```
-
-From the repository root, record its location for the remaining commands:
-
-```bash
-export BTP_ROOT="$PWD"
-```
-
-The repository root is the colcon workspace. The included Doosan source is already tracked; do not clone another copy into `src/`.
-
-### 2. Install dependencies once
-
-Start with ROS 2 Jazzy Desktop, `colcon`, and an initialized `rosdep` installation. With the ROS apt repositories configured, install the vendor prerequisites and middleware:
-
-```bash
-sudo apt-get update
-sudo apt-get install -y libpoco-dev libyaml-cpp-dev wget \
-  ros-jazzy-control-msgs ros-jazzy-realtime-tools ros-jazzy-xacro \
-  ros-jazzy-joint-state-publisher-gui ros-jazzy-ros2-control \
-  ros-jazzy-ros2-controllers ros-jazzy-gazebo-msgs ros-jazzy-moveit-msgs \
-  dbus-x11 ros-jazzy-moveit-configs-utils ros-jazzy-moveit-ros-move-group \
-  ros-jazzy-example-interfaces ros-jazzy-ros-gz ros-jazzy-gz-ros2-control
-sudo apt install ros-jazzy-rmw-cyclonedds-cpp
-```
-
-Install the Python libraries imported by the project scripts into the system Python environment used by ROS:
-
-```bash
-sudo apt install python3-numpy python3-sympy python3-scipy \
-  python3-matplotlib python3-yaml
-```
-
-Resolve the remaining declared ROS dependencies from the workspace root:
-
-```bash
-cd "$BTP_ROOT"
-source /opt/ros/jazzy/setup.bash
-rosdep install -r --from-paths src --ignore-src --rosdistro "$ROS_DISTRO" -y
-```
-
-The apt and emulator prerequisites are also described in the [included vendor instructions](src/doosan-robot2/README.md). Dependency versions are not locked by this repository.
-
-### 3. Install Docker and the emulator once for virtual mode
-
-If Docker Engine is already installed and usable by your login user, proceed to the emulator installation. Otherwise, the following sequence is recorded in `materials/commands.txt`:
+Install Docker’s repository key, package source, and Engine:
 
 ```bash
 sudo apt update
 sudo apt install ca-certificates curl
 sudo install -m 0755 -d /etc/apt/keyrings
-sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg \
-  -o /etc/apt/keyrings/docker.asc
+sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
 sudo chmod a+r /etc/apt/keyrings/docker.asc
 
+## Add the repository to Apt sources:
 sudo tee /etc/apt/sources.list.d/docker.sources <<EOF
 Types: deb
 URIs: https://download.docker.com/linux/ubuntu
@@ -163,261 +100,492 @@ Signed-By: /etc/apt/keyrings/docker.asc
 EOF
 
 sudo apt update
-sudo apt install docker-ce docker-ce-cli containerd.io \
-  docker-buildx-plugin docker-compose-plugin
-sudo usermod -aG docker "$USER"
-newgrp docker
+
+sudo apt install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
 ```
 
-Docker group membership grants administrative access through Docker. `newgrp` opens a new shell; return to the repository root and set `BTP_ROOT` again if necessary. Check daemon status and user access, then run the included image installer:
+Configure user access and check the daemon:
+
+```bash
+sudo usermod -aG docker $USER
+newgrp docker
+
+## To check if docker as admin privileges (same as user) ; run
+docker ps
+```
 
 ```bash
 sudo systemctl status docker
-docker ps
-cd "$BTP_ROOT/src/doosan-robot2"
+```
+
+Virtual bringup uses `doosanrobot/dsr_emulator:3.0.1`. From `src/doosan-robot2/`, the bundled vendor instructions provide this installer command:
+
+```bash
 sudo ./install_emulator.sh
-cd "$BTP_ROOT"
 ```
 
-Virtual launch starts the emulator container; it is not necessary to start a separate controller container manually. Physical-controller operation does not require the emulator.
-
-## Build instructions
-
-From the repository root, build the ROS packages before sourcing the workspace overlay:
+### CycloneDDS and ROS environment
 
 ```bash
-cd "$BTP_ROOT"
+sudo apt install ros-jazzy-rmw-cyclonedds-cpp
+
 source /opt/ros/jazzy/setup.bash
-colcon build --symlink-install \
-  --packages-skip kuka_arm gazebo_grasp_plugin kr210_claw_moveit \
-  --cmake-args -DDRCF_VER=3
-source install/setup.bash
-```
-
-This combines the build sequence in `materials/commands.txt` with the controller-generation option in [scripts/cbuild.bash](scripts/cbuild.bash). The skipped names are legacy packages from the recorded workspace; none has a tracked package manifest in this checkout. `DRCF_VER=3` selects generation 3, matching the included emulator. For a generation 2 physical controller, use `-DDRCF_VER=2`; the hardware package otherwise defaults to 2.
-
-### Environment for every execution terminal
-
-Open each terminal at the repository root and run:
-
-```bash
-export BTP_ROOT="$PWD"
-source /opt/ros/jazzy/setup.bash
-source "$BTP_ROOT/install/setup.bash"
 export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
-export PYTHONPATH="$BTP_ROOT/src${PYTHONPATH:+:$PYTHONPATH}"
-```
-
-When changing middleware after an earlier ROS session, `materials/commands.txt` also records:
-
-```bash
 ros2 daemon stop
 ```
 
-The shell helpers under [scripts/](scripts) source an author-specific workspace location. The explicit commands here provide the portable equivalent without relying on those paths.
+Check the middleware with:
+
+```bash
+ros2 run demo_nodes_cpp talker
+```
+
+After building, source `scripts/init.bash` in each execution terminal. It loads ROS, the existing workspace overlay, and CycloneDDS:
+
+```bash
+source scripts/init.bash
+```
+
+## Building the Workspace
+
+From the repository root, the build helper sources ROS, skips the three listed packages, and selects controller generation 3 with `-DDRCF_VER=3`:
+
+```bash
+bash scripts/cbuild.bash
+```
+
+The symlink-install build alternative is:
+
+```bash
+source /opt/ros/jazzy/setup.bash
+
+colcon build --symlink-install \
+  --packages-skip \
+  kuka_arm \
+  gazebo_grasp_plugin \
+  kr210_claw_moveit
+```
+
+## Launching the Robot
+
+Keep the selected bringup running while using the Python tools from another sourced terminal. Motion examples operate on the connected controller and move the physical robot in real mode.
+
+### Virtual controller and RViz
+
+`scripts/start_rviz.bash` sources the environment and launches MoveIt, RViz, and the virtual M1013 controller at `127.0.0.1`. It starts the trajectory controller used by the Python examples:
+
+```bash
+bash scripts/start_rviz.bash
+```
+
+The basic RViz launch is also available:
+
+```bash
+ros2 launch dsr_bringup2 dsr_bringup2_rviz.launch.py \
+  mode:=virtual \
+  model:=m1013 \
+  color:=white \
+  gui:=true
+```
+
+This basic launch uses namespace `dsr01` and starts the vendor controller and joint-state broadcaster. The helper above starts the MoveIt trajectory-controller workflow.
+
+### Gazebo simulation
+
+`scripts/start_gazebo.bash` sources the environment and launches the virtual controller with Gazebo, host `127.0.0.1`, port `12346`, namespace `dsr01`, and placement `x:=0 y:=0`:
+
+```bash
+bash scripts/start_gazebo.bash
+```
+
+The Gazebo bridge forwards driver joint positions to the simulator’s position controller. This launch uses namespaced interfaces; the Python motion examples below use the MoveIt launch’s root-level endpoints.
+
+### Physical robot
+
+`scripts/start_rviz_real.bash` sources the environment and launches MoveIt/RViz with `mode:=real model:=m1013 host:=192.168.137.100`:
+
+```bash
+bash scripts/start_rviz_real.bash
+```
+
+### Restarting an interrupted virtual session
+
+This recovery sequence stops the listed processes, removes emulator containers, resets discovery, and restarts RViz:
+
+```bash
+pkill -f ros2_control_node || true
+pkill -f move_group || true
+pkill -f rviz2 || true
+
+docker ps -a --format 'table {{.ID}}\t{{.Names}}\t{{.Status}}'
+
+# Remove any stale Doosan emulator
+docker ps -aq --filter "name=emulator" | xargs -r docker rm -f
+
+# Reset ROS discovery
+ros2 daemon stop
+sleep 2
+
+source /opt/ros/jazzy/setup.bash
+source ~/main/btp/2026BTP/install/setup.bash
+export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+
+bash scripts/start_rviz.bash
+```
 
 ## Usage
 
-Keep **Terminal 1** running the chosen bringup. Use a separately sourced **Terminal 2** for one motion command at a time; a passive recorder can run in **Terminal 3**. All Python commands below run from the repository root.
+Commands beginning with `m1013/` or `utils/` run from `src/`. Commands beginning with `src/`, and the module-form planning example, run from the repository root. Keep the command-specific `PYTHONPATH` assignments shown below.
 
-Joint-angle and RPY CLI arguments use **degrees**, Cartesian positions and dimensions use **metres**, and time arguments use **seconds**. Internal joint arrays and ROS trajectory fields use radians, rad/s, and rad/s². Cartesian targets refer to the identified MDH base and flange, without an attached tool/TCP offset.
+Joint targets and roll/pitch/yaw use degrees; Cartesian positions and dimensions use metres; durations and `--dt` use seconds. Internal joint samples and ROS trajectory fields use radians. Cartesian geometry uses the identified MDH base and flange.
 
-### Virtual controller with MoveIt and RViz
+### Joint control
 
-In Terminal 1:
-
-```bash
-ros2 launch dsr_bringup2 dsr_bringup2_moveit.launch.py \
-  mode:=virtual model:=m1013 host:=127.0.0.1
-```
-
-This is the launch used by `scripts/start_rviz.bash`. It starts the virtual controller, ros2_control, joint-state broadcaster, `dsr_controller2`, `dsr_moveit_controller`, MoveIt, and RViz. Its default robot namespace is empty, matching the project's absolute endpoints. Wait for controller activation before running the Python tools.
-
-The basic `dsr_bringup2_rviz.launch.py` command in `materials/commands.txt` starts the vendor controller and RViz but does **not** spawn `dsr_moveit_controller`. Use the MoveIt launch above for the trajectory and joint-target examples below.
-
-### Physical robot with MoveIt and RViz
-
-Use this launch **instead of** virtual bringup. Set `DOOSAN_HOST` to the actual controller address and `DOOSAN_RT_HOST` to its configured real-time address before running:
+`utils/joint_controller.py` publishes six absolute joint targets to `/dsr_moveit_controller/joint_trajectory`, waits for the requested duration, and prints the final TF transformation. `--target` follows joint 1 through joint 6; `--duration` sets the target time:
 
 ```bash
-ros2 launch dsr_bringup2 dsr_bringup2_moveit.launch.py \
-  mode:=real model:=m1013 \
-  host:="${DOOSAN_HOST:?set the physical controller IP}" \
-  rt_host:="${DOOSAN_RT_HOST:?set the real-time controller IP}"
+python3 utils/joint_controller.py --target 48.53 -83.537 88.813 -0.0 -5.276 -48.53 --duration 5
+python3 utils/joint_controller.py --target 10 20 5 10 5 5 --duration 5
 ```
 
-This corresponds to [scripts/start_rviz_real.bash](scripts/start_rviz_real.bash), with site-specific addresses supplied explicitly. The launch's default controller port is `12345`. Use the matching `DRCF_VER` build and configure the controller/network according to the [Doosan manuals](materials/manuals).
-
-**Motion commands below move the physical robot when connected in real mode.** The Python tools do not select virtual or real mode themselves. Example targets require independent review for reachability and clearance; the custom planner provides no collision checking.
-
-### Joint targets and inverse kinematics
-
-Publish a single joint target through `/dsr_moveit_controller/joint_trajectory` and print the final TF transform:
+The vendor `MoveJoint` service example uses `pos` in degrees, `vel` in degrees/s, `acc` in degrees/s², absolute mode `0`, and asynchronous `sync_type: 1`. It commands motion:
 
 ```bash
-python3 src/utils/joint_controller.py \
-  --target 10 20 5 10 5 5 --duration 5
+source /opt/ros/jazzy/setup.bash
+source ~/main/btp/2026BTP/install/setup.bash
+export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+
+ros2 service call \
+/dsr_controller2/motion/move_joint \
+dsr_msgs2/srv/MoveJoint \
+"{pos: [15.0,-20.0,25.0,10.0,-15.0,20.0], vel: 20.0, acc: 20.0, time: 0.0, radius: 0.0, mode: 0, blend_type: 0, sync_type: 1}"
 ```
 
-**Relocation prerequisite:** direct IK, MDH identification, and generic trajectory entry points import [m1013_mdh.py](src/m1013/m1013_mdh.py), which writes generated Markdown to a hard-coded author-specific absolute `output_path`. On another checkout, that path must first be changed to an existing writable destination, such as this repository's `materials/m1013_mdh.md`. The Cartesian line, circle, and helix entry points suppress that model-document write through their loader.
+### Forward and inverse kinematics
 
-After addressing that output path, solve a position-only IK target and command the solution:
+`m1013_mdh.py` builds the symbolic base-to-flange transform using `utils/mdh.py` and writes its LaTeX representation to `materials/m1013_mdh.md`. It supplies the FK model used by identification, IK, and trajectory generation; no standalone execution example is recorded.
+
+`m1013_inverse_kinematics.py` solves a target from the current joint state and commands the solution. Jacobian IK constrains position only:
 
 ```bash
-python3 src/m1013/m1013_inverse_kinematics.py \
-  --solver jacobian_ik --position 0.5 0.2 0.6 --duration 5
+PYTHONPATH=$PWD:$PYTHONPATH python3 m1013/m1013_inverse_kinematics.py \
+    --solver jacobian_ik \
+    --position 0.5 0.2 0.6 \
+    --duration 5
 ```
 
-For full-pose IK, use `--solver pieper_ik`; optional `--pose ROLL PITCH YAW` specifies `Rz(yaw) Ry(pitch) Rx(roll)`. Without `--pose`, Pieper IK retains the initial FK orientation. The Jacobian solver ignores orientation. `--verify` replaces `--position` and **commands a random joint pose** before comparing FK and IK.
+Pieper IK constrains the full pose. `--position` supplies XYZ; `--pose` supplies roll, pitch, and yaw using `Rz(yaw) Ry(pitch) Rx(roll)`:
+
+```bash
+PYTHONPATH=$PWD:$PYTHONPATH python3 m1013/m1013_inverse_kinematics.py \
+  --position -0.211707 -0.570443 0.97223 \
+  --pose -53.181 15.352 69.635 \
+  --solver pieper_ik
+```
+
+Without `--pose`, Pieper IK preserves the current FK orientation:
+
+```bash
+PYTHONPATH=$PWD:$PYTHONPATH  python3 m1013/m1013_inverse_kinematics.py \
+  --position 0.067291 -0.014102 1.293288 \
+  --solver pieper_ik
+```
+
+`--verify` commands one random joint pose, computes FK from the reported joints, solves that pose with the selected IK solver, and prints the comparison:
+
+```bash
+PYTHONPATH=$PWD:$PYTHONPATH python3 m1013/m1013_inverse_kinematics.py \
+    --verify \
+    --solver jacobian_ik \
+    --duration 5
+
+PYTHONPATH=$PWD:$PYTHONPATH python3 m1013/m1013_inverse_kinematics.py \
+    --verify \
+    --solver pieper_ik \
+    --duration 5
+```
 
 ### MDH parameter identification
 
-This procedure commands random joint configurations, acquires joint positions and TF translations, and solves for `d1`, `d2`, `a3`, `d4`, and `d6`. After addressing the model output path above, run:
+`m1013_mdh_parameter_identification.py` commands random joint configurations, collects joint states and TF positions, and estimates `d1`, `d2`, `a3`, `d4`, and `d6` by linear least squares. `--samples 5` collects five poses:
 
 ```bash
-python3 src/m1013/m1013_mdh_parameter_identification.py \
-  --samples 5 --duration 5 \
-  --equations-file /tmp/m1013_mdh_parameter_identification_equations.md
+PYTHONPATH=$PWD:$PYTHONPATH python3 m1013/m1013_mdh_parameter_identification.py --samples 5
 ```
 
-The explicit equations destination replaces another author-specific default. At least two samples and a full-rank equation system are required. Results are printed; the script does not update `config.yaml`. TF is derived from the active robot model and joint feedback, so this is not an independent external metrology measurement.
+It prints rank, conditioning, residuals, and FK comparisons, and writes the collected equations to the configured Markdown output path.
 
-### Joint trajectories
+### Joint-space trajectory generation
 
-Generate and submit a complete `FollowJointTrajectory` goal:
+`m1013_trajectory.py` starts from reported joints, validates generated samples, and submits one `FollowJointTrajectory` goal. `--planner` selects the joint planner; `--joints` supplies the six target angles:
+
+LSPB uses linear segments with parabolic blends:
 
 ```bash
-python3 src/m1013/m1013_trajectory.py \
-  --planner lspb --space joint \
-  --joints 0 45 30 -90 10 0 --duration 5 --dt 0.02
+PYTHONPATH=$PWD/src:$PYTHONPATH python3 src/m1013/m1013_trajectory.py \
+  --planner lspb \
+  --joints 0 45 30 -90 10 0 \
+  --duration 5
 ```
 
-`--planner` can be `lspb`, `cubic_bspline`, or `quintic`. Replace `--joints` with `--position X Y Z` and optional `--pose` to solve an endpoint pose before joint-space interpolation. `--space cartesian --position ...` selects the Cartesian waypoint pipeline. This entry point has no planning-only flag and executes after validation; its model import has the relocation prerequisite described above.
-
-### Cartesian line
-
-Plan from the current measured joint configuration without commanding motion:
+The cubic B-spline planner uses repeated endpoint controls for zero endpoint velocity and acceleration:
 
 ```bash
-python3 src/m1013/m1013_cartesian_line.py \
-  --plan --planner quintic --end 0.5 0.1 0.7 \
-  --points 15 --duration 5 --dt 0.02
+PYTHONPATH=$PWD/src:$PYTHONPATH python3 src/m1013/m1013_trajectory.py \
+  --planner cubic_bspline \
+  --joints 0 45 30 -90 10 0 \
+  --duration 5
 ```
 
-**Omit `--plan` to execute.** Optional `--start X Y Z` adds a separate five-second joint positioning command before the line. The intended flange orientation remains the initial FK orientation.
-
-Line planning still requires a running ROS joint-state publisher. It saves analysis PNGs under generated `temp/trajectory_analysis_*` directories and prints diagnostics. Missing jerk/Cartesian/singularity thresholds and unverified controller context can produce `BLOCKED/UNVERIFIED` with exit code 2; this is not a hardware safety certification.
-
-### Circular arcs and circles
+`--space joint` explicitly selects joint interpolation; `--dt 0.02` requests a 20 ms sampling interval:
 
 ```bash
-python3 src/m1013/m1013_cartesian_circle.py \
-  --plan --center 0.45 0.0 0.7 --radius 0.05 \
-  --plane xy --start-angle 0 --sweep 360 --direction ccw \
-  --points 63 --planner quintic --duration 30 --dt 0.02 \
-  --positioning-duration 10
+PYTHONPATH=$PWD:$PYTHONPATH python3 m1013/m1013_trajectory.py \
+  --planner lspb \
+  --space joint \
+  --joints 5 0 0 0 0 0 \
+  --duration 5 \
+  --dt 0.02
 ```
 
-Replace `--plan` with **`--execute`** to position the robot at the circle start and execute the arc. `--sweep` is a positive magnitude up to 360 degrees. Use `--plane xz` or `--plane yz`, or replace `--plane` with `--normal NX NY NZ` and optionally `--plane-x UX UY UZ` for an arbitrary plane. CW/CCW is viewed from the positive normal toward the centre.
-
-Without `--center`, the centre is the current FK flange position, so a radial positioning move can still be required. Optional `--pose` fixes a requested orientation; otherwise the initial FK orientation is retained. Full circles require joint closure and use periodic interpolation. Circle IK chooses solutions nearest to the preceding configuration with branch locking disabled.
-
-### Fixed-orientation helix
+A Cartesian endpoint can also be solved with Pieper IK and reached using a joint-space trajectory:
 
 ```bash
-python3 src/m1013/m1013_cartesian_helix.py \
-  --plan --center 0.45 0.0 0.70 --radius 0.03 \
-  --height 0.40 --turns 5 --plane xy --direction ccw \
-  --points 127 --planner quintic --duration 60 --dt 0.02 \
+PYTHONPATH=$PWD/src:$PYTHONPATH python3 src/m1013/m1013_trajectory.py \
+  --planner lspb \
+  --position -0.211707 -0.570443 0.97223 \
+  --pose -53.181 15.352 69.635 \
+  --duration 5
+```
+
+The recorded Cartesian-space variant uses `--space cartesian` to generate Cartesian waypoints before joint interpolation. Its assignment and `python3` are adjacent in the original example, retained here:
+
+```bash
+PYTHONPATH="$PWD:$PYTHONPATH"python3 src/m1013/m1013_trajectory.py \
+  --planner lspb \
+  --space cartesian \
+  --position -0.211707 -0.570443 0.97223 \
+  --pose -53.181 15.352 69.635 \
+  --duration 5
+```
+
+The current Cartesian path uses sequential IK at compulsory waypoints, degree-five joint interpolation, and quintic timing. The quintic joint planner provides zero endpoint velocity and acceleration.
+
+### Cartesian line, circular, and helical trajectories
+
+These tools hold flange orientation fixed while generating positional paths. `--points N` specifies N intermediate IK waypoints plus two endpoints. `--dt` bounds the timed sample spacing, with compulsory waypoint times included. Their `--planner` choices are retained for compatibility; current Cartesian generation uses degree-five joint splines with quintic timing.
+
+#### Straight line
+
+`m1013_cartesian_line.py` uses the current FK position unless `--start` supplies a separate starting position. `--end` is the destination; `--duration` applies to the line. Without `--plan`, the script commands motion:
+
+```bash
+PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_line.py \
+  --planner lspb \
+  --end 0.40 0.10 0.50 \
+  --duration 10 \
+  --dt 0.02
+
+PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_line.py \
+  --planner cubic_bspline \
+  --end 0.50 0.30 0.20 \
+  --duration 10 --dt 0.02
+```
+
+Line with the quintic selection:
+
+```bash
+PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_line.py \
+  --planner quintic \
+  --end 0.42 0.20 0.55 \
+  --duration 60 --dt 0.02
+```
+
+With an explicit start, the script first positions the robot there if needed, then executes the line. This example requests 15 intermediate waypoints:
+
+```bash
+PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_line.py \
+  --start 0.45 0.0 0.7 \
+  --end 0.5 0.1 0.7 \
+  --points 15 --planner quintic \
+  --duration 5.0 --dt 0.02
+```
+
+This planning-only example runs from the repository root. It reads ROS joint states, saves PNG diagnostics under `temp/trajectory_analysis_*`, and prints summaries without commanding motion:
+
+```bash
+PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}" python3 -m m1013.m1013_cartesian_line \
+  --plan --planner quintic \
+  --end 0.5 0.1 0.7 --duration 5 --dt 0.02
+```
+
+#### Circles and arcs
+
+`m1013_cartesian_circle.py` generates a fixed-orientation circle or arc and separately positions the robot at its start. `--center` and `--radius` define geometry; `--plane` selects a coordinate plane; `--sweep` and `--start-angle` use degrees. Direction is viewed from the positive plane normal toward the centre. `--positioning-duration` applies to the initial joint move; `--duration` applies to the arc:
+
+```bash
+PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_circle.py \
+  --execute \
+  --center 0.45 0.0 0.7 --radius 0.05 \
+  --plane xy --sweep 360 --direction ccw \
+  --points 63 --planner quintic \
+  --duration 30.0 --dt 0.02 \
+  --positioning-duration 10.0
+```
+
+Full circles in XZ and YZ:
+
+```bash
+PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_circle.py \
+  --execute --center 0.45 0.0 0.7 --radius 0.05 \
+  --plane xz --sweep 360 --direction ccw \
+  --duration 30 --points 63
+```
+
+```bash
+PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_circle.py \
+  --execute --center 0.45 0.0 0.7 --radius 0.05 \
+  --plane yz --sweep 360 --direction cw \
+  --duration 30 --points 63
+```
+
+Semicircle in XY and quarter circle in XZ:
+
+```bash
+PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_circle.py \
+  --execute --center 0.45 0.0 0.7 --radius 0.05 \
+  --plane xy --sweep 180 --direction ccw \
+  --duration 15 --points 40
+```
+
+```bash
+PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_circle.py \
+  --execute --center 0.45 0.0 0.7 --radius 0.05 \
+  --plane xz --sweep 90 --direction cw \
+  --duration 10 --points 30
+```
+
+For a tilted plane, `--normal` supplies its normal and `--plane-x` supplies the projected zero-angle radial direction:
+
+```bash
+PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_circle.py \
+  --execute --center 0.45 0.0 0.7 --radius 0.05 \
+  --normal 1 1 1 --plane-x 1 -1 0 \
+  --sweep 360 --direction ccw \
+  --duration 30 --points 63
+```
+
+Omitting `--center` uses the current joint-state FK position as the circle centre, followed by positioning to the circumference:
+
+```bash
+PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_circle.py \
+  --execute --radius 0.05 \
+  --plane xy --sweep 360 --direction ccw \
+  --duration 30 --points 63
+```
+
+An arc starting at 90° and sweeping 120°:
+
+```bash
+PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_circle.py \
+  --execute --center 0.45 0.0 0.7 --radius 0.05 \
+  --plane xy --start-angle 90 \
+  --sweep 120 --direction ccw \
+  --duration 15 --points 40
+```
+
+Circle and helix entry points require `--plan` or `--execute`. Planning reads joint states without commanding motion; execution performs positioning and the path.
+
+#### Helix
+
+`m1013_cartesian_helix.py` adds signed axial travel to circular motion while holding orientation fixed. `--center` is the axis reference, `--height` is total axial travel, and `--turns` is the revolution count. This sequence first sets the joints, then executes five turns over 0.40 m in 60 seconds:
+
+```bash
+python3 utils/joint_controller.py --target 20 20 20 20 20 20 --duration 20
+
+PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_helix.py \
+  --execute \
+  --center 0.45 0.0 0.70 \
+  --radius 0.03 \
+  --height 0.40 \
+  --turns 5 \
+  --plane xy \
+  --direction ccw \
+  --points 127 \
+  --planner quintic \
+  --duration 60 \
+  --dt 0.02 \
   --positioning-duration 25
 ```
 
-Replace `--plan` with **`--execute`** to command the positioning and helix phases. `--height` is total signed axial displacement, and `--turns` is a positive revolution count, including fractional turns. Plane, custom normal, radial axis, start angle, and optional fixed pose follow the circle conventions. Without `--center`, the current FK position becomes the axis reference. The helix uses an open joint spline and nearest-reference IK with branch locking disabled; its tool orientation is held separately from the helical position geometry.
+### Visualisation and feedback analysis
 
-For all Cartesian tools, `--points N` specifies **N intermediate IK waypoints plus two endpoints**. Timed samples include those waypoints; `--dt` is a maximum sampling interval, not necessarily a globally uniform interval. `--planner` remains a compatibility selector: the current Cartesian implementation always uses degree-five joint interpolation with quintic timing. Planning modes read current joints through ROS and can reject unreachable poses or configured-limit violations.
+During Cartesian execution, view the red feedback-derived TF trace in RViz:
 
-### Visualisation and feedback recording
+1. In **Displays**, select **Add → By display type → Marker**.
+2. Set the Marker topic to `/ee_trace` and Fixed Frame to `base_link`.
 
-During Cartesian execution, add a **Marker** display in RViz with topic `/ee_trace` and Fixed Frame `base_link` to view the feedback-derived `base_link` → `link_6` trace. RViz displays are visualisation, not robot command interfaces. Add `--graph` to a Cartesian command to save position, velocity, acceleration, and numerically estimated jerk graphs under generated `output/<timestamp>/` directories.
+The Cartesian tools also provide `--graph` for position, velocity, acceleration, and estimated jerk PNGs under `output/<timestamp>/`.
 
-The interactive grid publishes selected coordinates on `/ik_grid/selected_point`; it does not automatically command IK or robot motion:
-
-```bash
-python3 src/utils/visual_point_grid.py --size 1.0 --points 5
-```
-
-In RViz, add an **InteractiveMarkers** display using `/ik_point_grid/update`.
-
-In a separately sourced terminal, passively record joint feedback:
+`m1013_ros_throughput.py` passively records `/joint_states`. `--duration` sets capture length; `--verbose false` prints samples after capture, while `true` prints them during capture:
 
 ```bash
-python3 src/m1013/m1013_ros_throughput.py \
+PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_ros_throughput.py \
   --duration 30 --verbose false
+
+PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_ros_throughput.py \
+  --duration 30 --verbose true
 ```
-
-This writes `joint_data.csv`, `throughput_summary.txt`, and plots under generated `temp/<timestamp>/`. Use `--verbose true` to print samples during capture, or `--topic` to select another `sensor_msgs/msg/JointState` source. The reported rate measures local ROS callback reception, not fresh controller measurements or DRFL throughput.
-
-The helix tool attempts to create `output/trajectory_verification/<experiment>/` with planned samples and execution events; execution also starts a passive recorder for desired/actual/error action feedback and joint states. Recorder failure is reported without preventing motion. To analyse a saved experiment, substitute the directory printed by the helix tool:
 
 ```bash
-python3 src/utils/plot_trajectory_verification.py \
-  "$BTP_ROOT/output/trajectory_verification/<experiment>"
+PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_ros_throughput.py  --duration 60 --verbose true
 ```
 
-The plotting tool writes `metrics_summary.csv` and `plots/`. Joint and timing plots use saved CSVs and work without ROS. Optional Cartesian plots query MoveIt's `/compute_fk` service and require the MoveIt launch to remain available; `--fk-service`, `--fk-frame`, and `--fk-link` override its defaults. Those XYZ values are calculated from reported joints, not independently measured flange positions.
+It writes `joint_data.csv`, `throughput_summary.txt`, and position, velocity, interval, and reception-frequency plots under `temp/<timestamp>/`. Rates describe local ROS message reception.
 
-### Gazebo integration
-
-As a separate virtual workflow, the command in [scripts/start_gazebo.bash](scripts/start_gazebo.bash) is:
+Helix execution starts a passive recorder and saves planned samples, desired/actual/error action feedback, joint states, and execution events under `output/trajectory_verification/<experiment>/`. Run the plotting example from `src/`:
 
 ```bash
-ros2 launch dsr_bringup2 dsr_bringup2_gazebo.launch.py \
-  mode:=virtual model:=m1013 host:=127.0.0.1 \
-  port:=12346 name:=dsr01 x:=0 y:=0
+python3 utils/plot_trajectory_verification.py \
+/home/niranjanm/main/btp/2026BTP/output/trajectory_verification/nov25_1550
 ```
 
-This launches a virtual controller and Gazebo. The bridge forwards driver joint positions to a Gazebo position controller. It does not start `dsr_moveit_controller`, and its default namespace differs from the unnamespaced MoveIt workflow. The Python trajectory examples above therefore do not directly apply to this launch. Forwarded joint states are not independent Gazebo measurements.
+`plot_trajectory_verification.py` writes `metrics_summary.csv` and `plots/`. Joint and timing plots use saved CSVs. Cartesian comparisons additionally use MoveIt’s `/compute_fk` service and save `cartesian_fk_tracking.csv`; actual XYZ is FK of controller-reported joints. The positional argument is the saved experiment directory.
 
-## Implementation overview
+`visual_point_grid.py` provides a clickable RViz coordinate grid and publishes selections on `/ik_grid/selected_point`. It has no execution example in `usage.txt`.
 
-1. [utils/config.py](src/utils/config.py) loads [src/config.yaml](src/config.yaml) relative to the source location. [utils/mdh.py](src/utils/mdh.py) and [m1013_mdh.py](src/m1013/m1013_mdh.py) construct the symbolic robot model.
-2. [jacobian_ik.py](src/inverse_kinematics/jacobian_ik.py) solves position targets numerically; [pieper_ik.py](src/inverse_kinematics/pieper_ik.py) enumerates analytical pose solutions and chooses one near a reference configuration. [m1013_inverse_kinematics.py](src/m1013/m1013_inverse_kinematics.py) connects these solvers to measured joints and ROS joint commands.
-3. [trajectory_planning/](src/trajectory_planning) exposes `plan(q0, qf, duration, dt)` functions returning `t`, `q`, `qd`, and `qdd`. The M1013 Cartesian tools instead solve compulsory poses sequentially, fit a degree-five joint spline, and compose its analytical derivatives with quintic timing.
-4. [m1013_trajectory.py](src/m1013/m1013_trajectory.py) checks sample structure, timestamps, joint steps, position/velocity/acceleration bounds, and final rest velocity, then submits all samples to `/dsr_moveit_controller/follow_joint_trajectory`. It waits for the action result and attempts cancellation/stop handling on interrupted or failed execution. Separate positioning uses the joint-trajectory topic.
-5. [trajectory_validation/](src/trajectory_validation) provides nominal controller-quintic reconstruction, polynomial extrema, FK/singularity diagnostics, and plotting, currently integrated with line `--plan`. [m1013_ros_throughput.py](src/m1013/m1013_ros_throughput.py) and [plot_trajectory_verification.py](src/utils/plot_trajectory_verification.py) provide feedback recording and comparison.
+## Implementation Overview
 
-The included Doosan source at `src/doosan-robot2/` supplies the ROS packages built by colcon:
-
-| Component | Responsibility |
+| Source | Role |
 | --- | --- |
-| [dsr_bringup2](src/doosan-robot2/dsr_bringup2) | Launch descriptions, emulator lifecycle, and Gazebo/MoveIt connections |
-| [dsr_common2](src/doosan-robot2/dsr_common2), [dsr_msgs2](src/doosan-robot2/dsr_msgs2) | DRFL SDK libraries, Python API, messages, services, and actions |
-| [dsr_hardware2](src/doosan-robot2/dsr_hardware2), [dsr_controller2](src/doosan-robot2/dsr_controller2) | ros2_control hardware interface and vendor controller services |
-| [dsr_description2](src/doosan-robot2/dsr_description2), [dsr_gazebo2](src/doosan-robot2/dsr_gazebo2) | Robot descriptions, meshes, simulator models, and launches |
-| [dsr_moveit2](src/doosan-robot2/dsr_moveit2) | MoveIt configurations for M1013 and other supported models |
-| [dsr_example2](src/doosan-robot2/dsr_example2), [dsr_tests](src/doosan-robot2/dsr_tests), [dsr_mobile_wbc2](src/doosan-robot2/dsr_mobile_wbc2) | Vendor examples, tests, and a mobile controller skeleton |
+| `utils/config.py`, `utils/mdh.py`, `m1013/m1013_mdh.py` | Load shared parameters and construct Craig MDH link transforms and symbolic FK. |
+| `inverse_kinematics/jacobian_ik.py`, `pieper_ik.py` | Numerical position IK and analytical spherical-wrist pose IK, selected by `m1013_inverse_kinematics.py`. |
+| `trajectory_planning/` | Robot-independent planners returning time, position, velocity, and acceleration arrays; quintic utilities also provide analytical jerk and spline timing. |
+| `m1013/m1013_trajectory.py` | Target preparation, waypoint IK, joint interpolation, sample validation, action submission, and cancellation/stop handling. |
+| `utils/joint_controller.py`, `m1013_joint_interface.py` | Joint-state acquisition, joint targets, and Doosan servo/stop interfaces. Current trajectory entry points use the action controller. |
+| `m1013/m1013_cartesian_line.py`, `m1013_cartesian_circle.py`, `m1013_cartesian_helix.py` | Path geometry, starting-position moves, shared trajectory generation, endpoint confirmation, and TF traces. Full circles use periodic joint splines; helices use open splines. |
+| `trajectory_validation/` | Nominal controller interpolation, polynomial extrema, FK/Jacobian diagnostics, and plots used by line planning. |
+| `m1013/m1013_ros_throughput.py`, `utils/plot_trajectory_verification.py` | Feedback capture, timing statistics, tracking comparisons, and plots. |
 
-[m1013_joint_interface.py](src/utils/m1013_joint_interface.py) also contains a direct `ServojStream` sender and stop client. Current trajectory entry points destroy its servo publisher and use the action controller. Older prose in `materials/usage.txt` describing direct-servo trajectory execution is historical. Likewise, the [validation notes](src/trajectory_validation/README.md) describe a policy-gated workflow that is not wired into the current CLIs: they expose no `--safety-policy` argument and do not perform the live controller checks or automatic retiming described there.
+The included `src/doosan-robot2/` supplies bringup/emulator management (`dsr_bringup2`), DRFL and ROS interfaces (`dsr_common2`, `dsr_msgs2`), hardware/controllers (`dsr_hardware2`, `dsr_controller2`), robot and simulator assets (`dsr_description2`, `dsr_gazebo2`), and MoveIt configurations (`dsr_moveit2`).
 
-## Configuration and limitations
+## Configuration
 
-| Location | Parameters and implications |
+| Location | Settings |
 | --- | --- |
-| [src/config.yaml](src/config.yaml) | Joint order, identified MDH constants/table, joint bounds, ros2_control caps, frame names, joint-state topic, and vendor controller name. Loaded at process startup. |
-| [M1013 MoveIt joint limits](src/doosan-robot2/dsr_moveit2/dsr_moveit_config_m1013/config/joint_limits.yaml) | Source configuration for the shared planning bounds. Editing the shared YAML does not update MoveIt automatically. |
-| [M1013 ros2_control description](src/doosan-robot2/dsr_description2/ros2_control/m1013.ros2_control.xacro) | Hardware interfaces and command caps; distinct from the MoveIt and URDF bounds. |
-| [Vendor controller YAML](src/doosan-robot2/dsr_controller2/config/dsr_controller2.yaml) and [MoveIt controller mapping](src/doosan-robot2/dsr_moveit2/dsr_moveit_config_m1013/config/moveit_controllers.yaml) | Controller types, interfaces, update rate, joints, and action mapping used by bringup. Source changes require rebuilding the installed workspace. |
-| CLI connection options | `mode`, `host`, `rt_host`, `port`, and `name` select the launch connection. Generic trajectories, circles, and helices accept `--controller-name` and `--trajectory-action`; these do not remap every endpoint. |
+| [src/config.yaml](src/config.yaml) | Joint order, five identified MDH lengths and table, joint limits, ros2_control caps, frames, joint-state topic, and Doosan controller name. |
+| [scripts/](scripts) | ROS/overlay paths, CycloneDDS selection, build flags, launch mode, host, port, namespace, and Gazebo placement. |
+| [M1013 MoveIt configuration](src/doosan-robot2/dsr_moveit2/dsr_moveit_config_m1013/config) | Joint bounds and `FollowJointTrajectory` controller mapping. |
+| [Controller YAML](src/doosan-robot2/dsr_controller2/config/dsr_controller2.yaml) and [ros2_control description](src/doosan-robot2/dsr_description2/ros2_control/m1013.ros2_control.xacro) | Controller types, joints, command/state interfaces, update rate, and hardware command caps. |
 
-Defaults are `/joint_states`, `/dsr_controller2`, `/dsr_moveit_controller/follow_joint_trajectory`, and frames `base_link` / `link_6`. Joint-target and positioning publishers use the hard-coded `/dsr_moveit_controller/joint_trajectory` topic. Changing the launch namespace alone is insufficient to relocate all project interfaces.
+`utils/config.py` loads `src/config.yaml` relative to its own location. Defaults are `joint_1` through `joint_6`, frames `base_link` and `link_6`, feedback `/joint_states`, and Doosan controller `/dsr_controller2`. Joint targets use `/dsr_moveit_controller/joint_trajectory`; trajectory execution defaults to `/dsr_moveit_controller/follow_joint_trajectory`.
 
-Configured acceleration bounds are not measured actuator capabilities; no hardware jerk limits are supplied. The hardware plugin filters command writes and uses different SDK paths for virtual and real modes, so planned derivatives do not establish physical tracking performance. Feedback rate and TF traces likewise depend on their publisher and active robot model. Collision clearance, TCP/base calibration, tracking, and physical execution remain separate validation work.
+Identification’s `--equations-file` defaults to `/home/niranjanm/main/btp/2026BTP/materials/m1013_mdh_parameter_identification_equations.md`. Shared Python configuration and vendor MoveIt/controller configuration are separate files.
 
-## References and licence
+## References and Licence
 
-- [Doosan ROS 2 repository](https://github.com/doosan-robotics/doosan-robot2) and the [included vendor documentation](src/doosan-robot2/README.md).
-- [Docker Engine installation for Ubuntu](https://docs.docker.com/engine/install/ubuntu/), referenced by the vendor setup instructions.
+- [Doosan ROS 2 source and documentation](src/doosan-robot2/README.md).
 - [Doosan manuals](materials/manuals), [Craig: Introduction to Robotics](materials/textbooks/introduction_to_robotics.pdf), and [Lynch and Park: Modern Robotics](materials/textbooks/MR.pdf).
-- Project derivations and records in [materials/notes](materials/notes), research papers in [literature](literature), and demonstrations in [materials/screencasts](materials/screencasts).
+- [Project derivations](materials/notes), [research references](literature), and [demonstration recordings](materials/screencasts).
 
-Project code is distributed under [Apache License 2.0](LICENSE). Third-party code and reference materials retain their respective licences and rights.
+Project code is distributed under [Apache License 2.0](LICENSE). Third-party code and reference materials retain their respective licences.
