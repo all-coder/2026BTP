@@ -2,10 +2,14 @@
 
 import argparse
 import csv
+import io
 import math
+import os
+import signal
 import statistics
 import sys
 import time
+from collections import deque
 from datetime import datetime
 from pathlib import Path
 
@@ -27,6 +31,41 @@ from utils.config import CONFIG
 JOINT_NAMES = list(CONFIG["joint_names"])
 DEFAULT_TOPIC = CONFIG["ros"]["joint_states_topic"]
 OUTPUT_DIRECTORY = Path(__file__).resolve().parents[2] / "temp"
+VERIFICATION_DIRECTORY = Path(__file__).resolve().parents[2] / "output" / "trajectory_verification"
+DEFAULT_TRAJECTORY_ACTION = "/dsr_moveit_controller/follow_joint_trajectory"
+EVENT_COLUMNS = [
+    "event", "wall_timestamp", "wall_time_ns", "monotonic_ns", "goal_id",
+    "controller_status", "controller_result", "detail",
+]
+
+
+def verification_warning(error):
+    print(f"Warning: trajectory verification: {error}", file=sys.stderr, flush=True)
+
+
+def execution_event(directory, event, goal_id="", controller_status="",
+                    controller_result="", detail="", wall_ns=None, reception_ns=None):
+    wall_ns = time.time_ns() if wall_ns is None else wall_ns
+    reception_ns = time.monotonic_ns() if reception_ns is None else reception_ns
+    row = io.StringIO()
+    csv.writer(row).writerow([
+        event, datetime.fromtimestamp(wall_ns / 1e9).astimezone().isoformat(),
+        wall_ns, reception_ns, goal_id, controller_status, controller_result, detail,
+    ])
+    # one append write per row permits the helix and recorder to share this log
+    descriptor = os.open(directory / "execution_events.csv", os.O_WRONLY | os.O_APPEND)
+    try:
+        os.write(descriptor, row.getvalue().encode("utf-8"))
+    finally:
+        os.close(descriptor)
+
+
+def prepare_event_file(directory):
+    try:
+        with (directory / "execution_events.csv").open("x", newline="", encoding="utf-8") as stream:
+            csv.writer(stream).writerow(EVENT_COLUMNS)
+    except FileExistsError:
+        pass
 
 
 class JointDataRecorder(Node):
@@ -82,6 +121,243 @@ def joint_values(message):
             if math.isfinite(value):
                 velocities[joint_index] = value
     return positions, velocities
+
+
+def ordered_values(names, values):
+    # verification retains every message, including incomplete joint arrays
+    if len(set(names)) != len(names):
+        return [math.nan] * len(JOINT_NAMES)
+    indices = {name: index for index, name in enumerate(names)}
+    return [
+        values[indices[name]] if name in indices and indices[name] < len(values) else math.nan
+        for name in JOINT_NAMES
+    ]
+
+
+class VerificationRecorder(JointDataRecorder):
+    def __init__(self, topic, action):
+        from action_msgs.msg import GoalStatusArray
+        from control_msgs.action import FollowJointTrajectory
+
+        self.joint_messages = deque()
+        self.action_messages = deque()
+        self.status_messages = deque()
+        super().__init__(topic, math.inf)
+        qos = QoSProfile(
+            depth=1000, reliability=ReliabilityPolicy.BEST_EFFORT,
+            durability=DurabilityPolicy.VOLATILE,
+        )
+        self.feedback_subscription = self.create_subscription(
+            FollowJointTrajectory.Impl.FeedbackMessage,
+            action.rstrip("/") + "/_action/feedback", self.feedback_callback, qos,
+        )
+        try:
+            self.status_subscription = self.create_subscription(
+                GoalStatusArray, action.rstrip("/") + "/_action/status", self.status_callback, qos,
+            )
+        except Exception as error:
+            verification_warning(f"action status unavailable: {error}")
+
+    def joint_state_callback(self, message):
+        reception_ns = time.monotonic_ns()
+        wall_ns = time.time_ns()
+        self.joint_messages.append((reception_ns, wall_ns, message))
+
+    def feedback_callback(self, message):
+        reception_ns = time.monotonic_ns()
+        wall_ns = time.time_ns()
+        self.action_messages.append((reception_ns, wall_ns, message))
+
+    def status_callback(self, message):
+        reception_ns = time.monotonic_ns()
+        wall_ns = time.time_ns()
+        self.status_messages.append((reception_ns, wall_ns, message))
+
+
+def record_verification(parsed):
+    """Stream raw CSVs outside callbacks; never plot or create command interfaces."""
+    directory = Path(parsed.verification_directory).resolve()
+    node = None
+    streams = {}
+    joint_count = 0
+    feedback_count = 0
+    stopping = False
+    reason = "stop requested"
+    handlers = {}
+    statuses = {}
+    goals = set()
+    failed = False
+
+    def event(name, **fields):
+        try:
+            execution_event(directory, name, **fields)
+        except Exception as error:
+            verification_warning(f"could not record {name}: {error}")
+
+    def save_row(filename, row):
+        nonlocal failed
+        if filename not in streams:
+            return
+        stream, writer = streams[filename]
+        try:
+            writer.writerow(row)
+            stream.flush()
+        except Exception as error:
+            failed = True
+            verification_warning(f"{filename}: {error}; retaining other CSVs")
+            streams.pop(filename)
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+    def drain():
+        nonlocal joint_count, feedback_count
+        while node.joint_messages:
+            reception_ns, wall_ns, message = node.joint_messages.popleft()
+            joint_count += 1
+            stamp = message.header.stamp
+            save_row("ros_throughput.csv", [
+                joint_count, stamp.sec, stamp.nanosec,
+                datetime.fromtimestamp(wall_ns / 1e9).astimezone().isoformat(),
+                wall_ns, reception_ns, (reception_ns - node.start_ns) / 1e9,
+                *ordered_values(message.name, message.position),
+                *ordered_values(message.name, message.velocity),
+                *ordered_values(message.name, message.effort),
+            ])
+        while node.action_messages:
+            reception_ns, wall_ns, message = node.action_messages.popleft()
+            feedback_count += 1
+            goal_id = bytes(message.goal_id.uuid).hex()
+            feedback = message.feedback
+            stamp = feedback.header.stamp
+            trajectory_time = feedback.desired.time_from_start
+            common = [
+                feedback_count, goal_id, stamp.sec, stamp.nanosec,
+                datetime.fromtimestamp(wall_ns / 1e9).astimezone().isoformat(),
+                wall_ns, reception_ns, (reception_ns - node.start_ns) / 1e9,
+                trajectory_time.sec, trajectory_time.nanosec,
+                trajectory_time.sec + trajectory_time.nanosec / 1e9,
+            ]
+            # the three rows share sample identity and reception/header timestamps
+            for source in ("desired", "actual", "error"):
+                point = getattr(feedback, source)
+                duration = point.time_from_start
+                save_row(f"trajectory_{source}.csv", [
+                    *common, duration.sec, duration.nanosec,
+                    duration.sec + duration.nanosec / 1e9,
+                    *ordered_values(feedback.joint_names, point.positions),
+                    *ordered_values(feedback.joint_names, point.velocities),
+                    *ordered_values(feedback.joint_names, point.accelerations),
+                ])
+            if goal_id not in goals:
+                goals.add(goal_id)
+                event("action_goal_feedback", goal_id=goal_id, wall_ns=wall_ns,
+                      reception_ns=reception_ns, detail="first feedback observed for this goal")
+        while node.status_messages:
+            reception_ns, wall_ns, message = node.status_messages.popleft()
+            for status in message.status_list:
+                goal_id = bytes(status.goal_info.goal_id.uuid).hex()
+                if statuses.get(goal_id) != status.status:
+                    statuses[goal_id] = status.status
+                    event("action_status", goal_id=goal_id, controller_status=status.status,
+                          wall_ns=wall_ns, reception_ns=reception_ns,
+                          detail="observed action status; result payload is not published here")
+
+    def request_stop(signum, frame):
+        nonlocal stopping, reason
+        stopping = True
+        reason = f"signal {signum}"
+
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        try:
+            prepare_event_file(directory)
+        except OSError as error:
+            verification_warning(f"execution events unavailable: {error}")
+        common = [
+            "sample_number", "ros_stamp_sec", "ros_stamp_nanosec",
+            "wall_timestamp", "wall_time_ns", "monotonic_ns", "elapsed_s",
+        ]
+        joint_columns = common.copy()
+        for quantity in ("position_rad", "velocity_rad_s", "effort_nm"):
+            joint_columns += [f"{name}_{quantity}" for name in JOINT_NAMES]
+        action_columns = [common[0], "goal_id", *common[1:],
+                          "trajectory_time_sec", "trajectory_time_nanosec", "trajectory_time_s",
+                          "time_from_start_sec", "time_from_start_nanosec", "time_from_start_s"]
+        for quantity in ("position_rad", "velocity_rad_s", "acceleration_rad_s2"):
+            action_columns += [f"{name}_{quantity}" for name in JOINT_NAMES]
+        for filename, columns in (
+            ("ros_throughput.csv", joint_columns),
+            ("trajectory_desired.csv", action_columns),
+            ("trajectory_actual.csv", action_columns),
+            ("trajectory_error.csv", action_columns),
+        ):
+            try:
+                stream = (directory / filename).open("x", newline="", encoding="utf-8")
+                streams[filename] = (stream, csv.writer(stream))
+                save_row(filename, columns)
+            except OSError as error:
+                failed = True
+                verification_warning(f"{filename}: {error}")
+        if not streams:
+            return 1
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            handlers[signum] = signal.signal(signum, request_stop)
+        rclpy.init(args=[], signal_handler_options=SignalHandlerOptions.NO)
+        node = VerificationRecorder(parsed.topic, parsed.trajectory_action)
+        node.start_ns = time.monotonic_ns()
+        event("recorder_started", reception_ns=node.start_ns,
+              detail=f"joint states: {parsed.topic}; action: {parsed.trajectory_action}")
+        ready = False
+        while rclpy.ok() and not stopping and not (directory / ".recorder_stop").exists():
+            rclpy.spin_once(node, timeout_sec=0.05)
+            drain()
+            if not ready and node.subscription.get_publisher_count() and node.feedback_subscription.get_publisher_count():
+                ready = True
+                event("recorder_ready", detail="both subscriptions matched publishers; fresh data not guaranteed")
+                try:
+                    (directory / ".recorder_ready").touch()
+                except OSError as error:
+                    verification_warning(f"readiness marker: {error}")
+        if not rclpy.ok():
+            reason = "ROS context stopped"
+    except KeyboardInterrupt:
+        reason = "interrupted"
+    except Exception as error:
+        failed = True
+        reason = str(error)
+        verification_warning(f"recorder failed: {error}")
+        event("recorder_failure", detail=reason)
+    finally:
+        if node is not None:
+            try:
+                drain()
+            except Exception as error:
+                failed = True
+                verification_warning(f"saving remaining samples: {error}")
+            event("recorder_stopped", detail=f"{reason}; joint states: {joint_count}; action feedback: {feedback_count}")
+            try:
+                node.destroy_node()
+            except Exception as error:
+                verification_warning(f"recorder cleanup: {error}")
+        for filename, (stream, writer) in streams.items():
+            try:
+                stream.close()
+            except OSError as error:
+                failed = True
+                verification_warning(f"CSV close: {error}")
+        try:
+            rclpy.try_shutdown()
+        except Exception as error:
+            verification_warning(f"recorder ROS shutdown: {error}")
+        for signum, handler in handlers.items():
+            signal.signal(signum, handler)
+    if not joint_count:
+        verification_warning("no joint-state messages received")
+    if not feedback_count:
+        verification_warning("no action feedback received; desired/actual/error CSVs contain no measurements")
+    return 1 if failed or not joint_count or not feedback_count else 0
 
 
 def print_recording(messages, start_number=1):
@@ -283,11 +559,19 @@ def main(args=None):
     parser.add_argument("--verbose", type=str.lower, choices=("true", "false"), default="false",
                         help="true: print every message live; false: print all messages after capture")
     parser.add_argument("--topic", default=DEFAULT_TOPIC, help="topic publishing sensor_msgs/msg/JointState")
+    parser.add_argument("--verification-directory", metavar="EXPERIMENT",
+                        help="record verification CSVs until stopped or Ctrl+C; no live plots")
+    parser.add_argument("--trajectory-action", default=DEFAULT_TRAJECTORY_ACTION,
+                        help="action endpoint for optional trajectory verification")
     parsed = parser.parse_args(args)
     if not math.isfinite(parsed.duration) or parsed.duration <= 0.0:
         parser.error("--duration must be positive and finite")
     if not parsed.topic.strip():
         parser.error("--topic must not be empty")
+    if parsed.verification_directory:
+        if Path(parsed.verification_directory).resolve().parent != VERIFICATION_DIRECTORY.resolve():
+            parser.error(f"--verification-directory must be an experiment folder under {VERIFICATION_DIRECTORY}")
+        return record_verification(parsed)
 
     output_folder = OUTPUT_DIRECTORY / datetime.now().strftime("%Y-%m-%d_%H-%M-%S_%f")
     node = None

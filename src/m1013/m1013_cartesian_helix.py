@@ -9,11 +9,16 @@ is held separately at R0; this path is not rigid-body ScrewTrajectory motion.
 """
 
 import argparse
+import csv
 import importlib
 import importlib.util
 import io
+import os
+import subprocess
 import sys
 import time
+from datetime import datetime
+from pathlib import Path
 
 import numpy as np
 import rclpy
@@ -28,6 +33,109 @@ from visualization_msgs.msg import Marker
 
 from utils.config import CONFIG
 from utils.joint_controller import JointController
+
+
+class TrajectoryVerification:
+    """Optional files and recorder lifecycle, independent of recorder imports."""
+
+    def __init__(self, trajectory):
+        root = Path(__file__).resolve().parents[2] / "output" / "trajectory_verification"
+        root.mkdir(parents=True, exist_ok=True)
+        name = datetime.now().strftime("%b%d_%H%M").lower()
+        suffix = 0
+        while True:
+            self.directory = root / (name if suffix == 0 else f"{name}_{suffix}")
+            try:
+                self.directory.mkdir()
+                break
+            except FileExistsError:
+                suffix += 1
+        self.process = None
+        try:
+            with (self.directory / "execution_events.csv").open("x", newline="", encoding="utf-8") as stream:
+                csv.writer(stream).writerow([
+                    "event", "wall_timestamp", "wall_time_ns", "monotonic_ns", "goal_id",
+                    "controller_status", "controller_result", "detail",
+                ])
+            self.event("experiment_created")
+        except Exception as error:
+            self.warning(f"execution events unavailable: {error}")
+        columns = ["sample_number", "trajectory_time_s"]
+        for quantity in ("position_rad", "velocity_rad_s", "acceleration_rad_s2"):
+            columns += [f"{joint}_{quantity}" for joint in CONFIG["joint_names"]]
+        try:
+            with (self.directory / "trajectory_planned.csv").open(
+                "w", newline="", encoding="utf-8"
+            ) as stream:
+                writer = csv.writer(stream)
+                writer.writerow(columns)
+                for index, sample_time in enumerate(trajectory["t"]):
+                    writer.writerow([
+                        index, sample_time, *trajectory["q"][index],
+                        *trajectory["qd"][index], *trajectory["qdd"][index],
+                    ])
+        except Exception as error:
+            self.warning(f"planned CSV unavailable: {error}")
+        print(f"Trajectory verification folder: {self.directory}", flush=True)
+
+    @staticmethod
+    def warning(error):
+        print(f"Warning: trajectory verification: {error}", file=sys.stderr, flush=True)
+
+    def event(self, name, goal_id="", controller_status="", controller_result="", detail=""):
+        try:
+            reception_ns = time.monotonic_ns()
+            wall_ns = time.time_ns()
+            row = io.StringIO()
+            csv.writer(row).writerow([
+                name, datetime.fromtimestamp(wall_ns / 1e9).astimezone().isoformat(),
+                wall_ns, reception_ns, goal_id, controller_status, controller_result, detail,
+            ])
+            # one append write per row also permits recorder-side events in this file
+            descriptor = os.open(self.directory / "execution_events.csv", os.O_WRONLY | os.O_APPEND)
+            try:
+                os.write(descriptor, row.getvalue().encode("utf-8"))
+            finally:
+                os.close(descriptor)
+        except Exception as error:
+            self.warning(f"could not record {name}: {error}")
+
+    def start(self, action, topic):
+        self.event("recorder_start_requested", detail=f"joint states: {topic}; action: {action}")
+        self.process = subprocess.Popen([
+            sys.executable, str(Path(__file__).resolve().with_name("m1013_ros_throughput.py")),
+            "--verification-directory", str(self.directory),
+            "--trajectory-action", action, "--topic", topic,
+        ], start_new_session=True)
+        # readiness means matched publishers, not proof of fresh measurements
+        deadline = time.monotonic() + 3.0
+        while self.process.poll() is None and time.monotonic() < deadline:
+            if (self.directory / ".recorder_ready").exists():
+                self.event("recorder_ready_observed")
+                return
+            time.sleep(0.02)
+        detail = "readiness deadline expired" if self.process.poll() is None else "recorder exited during startup"
+        self.event("recorder_unavailable", detail=detail)
+        self.warning(f"{detail}; continuing motion")
+
+    def stop(self):
+        if self.process is None:
+            return
+        self.event("recorder_stop_requested")
+        try:
+            (self.directory / ".recorder_stop").touch()
+            self.process.wait(timeout=3.0)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            self.warning(f"recorder shutdown: {error}")
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait(timeout=0.5)
+        self.event("recorder_exited", detail=f"exit code: {self.process.returncode}")
+        if self.process.returncode:
+            self.warning(f"recorder exited with code {self.process.returncode}; partial CSVs retained")
 
 
 # use the existing model loader convention without rewriting its documentation
@@ -266,6 +374,17 @@ def main(args=None):
 
     node = None
     trace_timer = None
+    verification = None
+    execution_phase = None
+
+    # optional recording must never change motion exceptions or return codes
+    def verify(method, *values, **fields):
+        try:
+            if verification is not None:
+                getattr(verification, method)(*values, **fields)
+        except Exception as error:
+            print(f"Warning: trajectory verification: {error}", file=sys.stderr)
+
     try:
         motion = load_motion()
         kinematics = importlib.import_module("m1013.m1013_inverse_kinematics")
@@ -368,6 +487,10 @@ def main(args=None):
             closed=False, phase="helical", lock_branch=False,
         )
         motion.trajectory_message(node, trajectory)
+        try:
+            verification = TrajectoryVerification(trajectory)
+        except Exception as error:
+            print(f"Warning: trajectory verification unavailable: {error}", file=sys.stderr)
         log_trajectory_diagnostics(trajectory)
         if parsed.graph:
             save_graphs(trajectory)
@@ -378,19 +501,29 @@ def main(args=None):
         if not at_start:
             print("joint positioning duration (s):", parsed.positioning_duration)
         if parsed.plan:
+            verify("event", "planning_complete", detail="planning only; no motion commanded")
             print("planning complete: no motion commanded; positioning endpoint is a planned configuration")
             return 0
 
         action = parsed.trajectory_action or motion.DEFAULT_TRAJECTORY_ACTION
         logger.info(f"trajectory action: {action}")
+        try:
+            verify("start", node.resolve_topic_name(action),
+                   node.resolve_topic_name(CONFIG["ros"]["joint_states_topic"]))
+        except Exception as error:
+            print(f"Warning: trajectory verification startup: {error}", file=sys.stderr)
         if not at_start:
             motion.confirm_configuration(
                 node, current_q, initial_pose,
                 "robot configuration changed before positioning",
             )
+            execution_phase = "positioning"
+            verify("event", "positioning_start")
             logger.info("positioning execution started")
             JointController.move_robot(node, start_q, parsed.positioning_duration)
             JointController.wait_for_motion(node, parsed.positioning_duration + 0.5)
+            verify("event", "positioning_end", detail="existing command wait completed; endpoint check follows")
+            execution_phase = None
             logger.info("positioning command wait completed")
         logger.info("confirming measured helix starting configuration")
         motion.confirm_configuration(
@@ -398,6 +531,8 @@ def main(args=None):
             "robot did not reach the helical starting configuration",
         )
         logger.info("measured positioning endpoint confirmed")
+        if not at_start:
+            verify("event", "positioning_confirmed")
 
         # configure the red line marker
         trace = Marker()
@@ -494,8 +629,14 @@ def main(args=None):
         capture_trace_position()
         trace_timer = node.create_timer(0.02, record_trace)
 
+        execution_phase = "helix"
+        verify("event", "helix_start", detail="execute_trajectory call boundary; includes action discovery/submission")
         logger.info("helical execution started")
         motion.execute_trajectory(node, trajectory, action)
+        verify("event", "helix_end", controller_status=4,
+               controller_result="SUCCESSFUL (error_code=0)",
+               detail="execute_trajectory returned after its existing success checks")
+        execution_phase = None
         logger.info("helical execution completed: controller success")
         motion.confirm_configuration(
             node, trajectory["q"][-1], poses[-1],
@@ -512,17 +653,25 @@ def main(args=None):
             node.get_logger().warning(f"could not finish end-effector trace: {error}")
 
         logger.info("motion complete: final measured joint configuration and pose confirmed")
+        verify("event", "execution_success")
     except KeyboardInterrupt:
+        if execution_phase is not None:
+            verify("event", f"{execution_phase}_end", detail="interrupted")
+        verify("event", "execution_interrupted")
         if node is not None:
             node.get_logger().error("helical motion interrupted")
         return 130
     except Exception as error:
+        if execution_phase is not None:
+            verify("event", f"{execution_phase}_end", controller_result=str(error), detail="failed")
+        verify("event", "execution_failure", detail=str(error))
         if node is not None:
             node.get_logger().error(str(error))
         else:
             print(error, file=sys.stderr)
         return 1
     finally:
+        verify("stop")
         try:
             if node is not None:
                 if trace_timer is not None:

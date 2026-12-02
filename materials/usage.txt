@@ -246,3 +246,7 @@ PYTHONPATH="$PWD:$PYTHONPATH" python3 m1013/m1013_cartesian_circle.py \
   --plane xy --start-angle 90 \
   --sweep 120 --direction ccw \
   --duration 15 --points 40
+
+python3 utils/plot_trajectory_verification.py \
+/home/niranjanm/main/btp/2026BTP/output/trajectory_verification/nov25_1550
+
