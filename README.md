@@ -214,7 +214,7 @@ The Gazebo bridge forwards driver joint positions to the simulator’s position 
 ```bash
 bash scripts/start_rviz_real.bash
 ```
-
+<!-- 
 ### Restarting an interrupted virtual session
 
 This recovery sequence stops the listed processes, removes emulator containers, resets discovery, and restarts RViz:
@@ -238,7 +238,7 @@ source ~/main/btp/2026BTP/install/setup.bash
 export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
 
 bash scripts/start_rviz.bash
-```
+``` -->
 
 ## Usage
 
